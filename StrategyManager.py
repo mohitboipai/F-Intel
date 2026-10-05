@@ -10,6 +10,13 @@ import sqlite3
 import json
 import time
 from datetime import datetime
+from typing import Optional, List, Dict, Any
+
+try:
+    import config as _cfg
+    NIFTY_LOT = int(_cfg.get("nifty_lot_size", 65))
+except Exception:
+    NIFTY_LOT = 65
 
 
 class StrategyManager:
@@ -46,7 +53,8 @@ class StrategyManager:
                 target_level       REAL,
                 reasoning          TEXT,
                 score              INTEGER,
-                notes              TEXT
+                notes              TEXT,
+                account_id         TEXT
             )
         ''')
 
@@ -62,6 +70,7 @@ class StrategyManager:
             ('target_level',    'REAL'),
             ('notes',           'TEXT'),
             ('source',          'TEXT DEFAULT "MANUAL"'),
+            ('account_id',      'TEXT'),
         ]
         for col, col_type in _new_cols:
             try:
@@ -81,17 +90,32 @@ class StrategyManager:
                 iv           REAL DEFAULT 0,
                 lots         INTEGER DEFAULT 1,
                 expiry       TEXT DEFAULT '',
+                account_id   TEXT,
                 FOREIGN KEY (strategy_id) REFERENCES strategies(id) ON DELETE CASCADE
             )
         ''')
 
         # Add legs columns for existing DBs
         for col, col_type in [('iv', 'REAL DEFAULT 0'), ('lots', 'INTEGER DEFAULT 1'),
-                               ('expiry', 'TEXT DEFAULT ""')]:
+                               ('expiry', 'TEXT DEFAULT ""'), ('account_id', 'TEXT')]:
             try:
                 cursor.execute(f'ALTER TABLE strategy_legs ADD COLUMN {col} {col_type}')
             except sqlite3.OperationalError:
                 pass
+
+        # Child table: strategy_accounts for multi-account fan-out
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS strategy_accounts (
+                strategy_id   TEXT NOT NULL,
+                account_id    TEXT NOT NULL,
+                lots          INTEGER DEFAULT 1,
+                order_id      TEXT,
+                fill_premium  REAL,
+                status        TEXT DEFAULT 'PENDING',
+                PRIMARY KEY (strategy_id, account_id),
+                FOREIGN KEY (strategy_id) REFERENCES strategies(id) ON DELETE CASCADE
+            )
+        ''')
 
         # Backtest results table
         cursor.execute('''
@@ -117,12 +141,15 @@ class StrategyManager:
     # ─────────────────────────────────────────────────────
     # Create / Track
     # ─────────────────────────────────────────────────────
-    def track_strategy(self, strategy_data: dict, entry_spot: float = 0) -> str:
+    def track_strategy(self, strategy_data: dict, entry_spot: float = 0, account_id: str | None = None) -> str:
         """
         Saves a newly generated strategy into the database for live tracking.
-        Returns the generated strategy_id.
+        Preserves strategy_data['id'] if provided, otherwise generates a timestamp-based ID.
+        Supports account_id and multi-account fan-out via strategy_accounts table.
+        Returns the strategy_id.
         """
-        strat_id = str(int(time.time() * 1000))
+        strat_id = str(strategy_data.get('id') or int(time.time() * 1000))
+        acc_id = strategy_data.get('account_id') or account_id
         now = datetime.now()
 
         conn = sqlite3.connect(self.db_path)
@@ -131,8 +158,8 @@ class StrategyManager:
         cursor.execute('''
             INSERT INTO strategies (
                 id, name, type, status, entry_premium, entry_spot,
-                entry_time_str, entry_timestamp, reasoning, score
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                entry_time_str, entry_timestamp, reasoning, score, account_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             strat_id,
             strategy_data.get('name', 'Custom Strategy'),
@@ -143,7 +170,8 @@ class StrategyManager:
             now.strftime('%Y-%m-%d %H:%M:%S'),
             int(now.timestamp()),
             strategy_data.get('reasoning', ''),
-            int(strategy_data.get('score', 0))
+            int(strategy_data.get('score', 0)),
+            acc_id
         ))
 
         legs = strategy_data.get('legs', [])
@@ -155,15 +183,46 @@ class StrategyManager:
             float(leg.get('price', 0)),
             float(leg.get('iv', 0)),
             int(leg.get('lots', 1)),
-            str(leg.get('expiry', ''))
+            str(leg.get('expiry', '')),
+            leg.get('account_id') or acc_id
         ) for leg in legs]
 
         if leg_records:
             cursor.executemany('''
                 INSERT INTO strategy_legs
-                    (strategy_id, opt_type, action, strike, entry_price, iv, lots, expiry)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (strategy_id, opt_type, action, strike, entry_price, iv, lots, expiry, account_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', leg_records)
+
+        # Record fan-out to strategy_accounts if provided
+        accounts_data = strategy_data.get('accounts')
+        if accounts_data and isinstance(accounts_data, list):
+            for acc in accounts_data:
+                cursor.execute('''
+                    INSERT OR REPLACE INTO strategy_accounts
+                        (strategy_id, account_id, lots, order_id, fill_premium, status)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (
+                    strat_id,
+                    acc.get('account_id', 'DEFAULT'),
+                    int(acc.get('lots', 1)),
+                    acc.get('order_id'),
+                    acc.get('fill_premium'),
+                    acc.get('status', 'PENDING')
+                ))
+        elif acc_id:
+            cursor.execute('''
+                INSERT OR REPLACE INTO strategy_accounts
+                    (strategy_id, account_id, lots, order_id, fill_premium, status)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                strat_id,
+                acc_id,
+                int(strategy_data.get('lots', 1)),
+                strategy_data.get('order_id'),
+                strategy_data.get('fill_premium'),
+                strategy_data.get('status', 'PENDING')
+            ))
 
         conn.commit()
         conn.close()
@@ -214,8 +273,11 @@ class StrategyManager:
             return 0.0
 
         entry_premium = float(row['entry_premium'])
-        strat_type    = row['type']
-        pnl_per_lot   = (exit_premium - entry_premium) * 75
+        strat_type    = str(row['type'] or '').upper()
+        if strat_type == 'CREDIT':
+            pnl_per_lot = (entry_premium - exit_premium) * NIFTY_LOT
+        else:
+            pnl_per_lot = (exit_premium - entry_premium) * NIFTY_LOT
 
         now = datetime.now()
         cursor.execute('''
@@ -241,6 +303,34 @@ class StrategyManager:
         conn.commit()
         conn.close()
         return pnl_per_lot
+
+    def get_strategy(self, strategy_id: str) -> Optional[dict]:
+        """Returns a single strategy dict with its legs and accounts, or None."""
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM strategies WHERE id = ?", (strategy_id,))
+        row = cursor.fetchone()
+        if not row:
+            conn.close()
+            return None
+        strat_dict = dict(row)
+        cursor.execute("SELECT * FROM strategy_legs WHERE strategy_id = ?", (strategy_id,))
+        strat_dict['legs'] = [dict(r) for r in cursor.fetchall()]
+        cursor.execute("SELECT * FROM strategy_accounts WHERE strategy_id = ?", (strategy_id,))
+        strat_dict['accounts'] = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return strat_dict
+
+    def get_strategy_accounts(self, strategy_id: str) -> list:
+        """Returns account distribution rows for a strategy from strategy_accounts."""
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM strategy_accounts WHERE strategy_id = ?", (strategy_id,))
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
 
     # ─────────────────────────────────────────────────────
     # Query

@@ -325,3 +325,103 @@ class ShiftEvaluator:
 
         return ShiftDecision(False, None, 'KEEP', 'KEEP', None, None,
                              f'Condor HOLD: CE dist={ce_dist:.2f}%, PE dist={pe_dist:.2f}%')
+
+
+# ── Microstructure Execution Gatekeeper ──────────────────────────────────────
+
+@dataclass
+class GateResult:
+    """
+    Microstructure Execution Gatekeeper Evaluation Result.
+    """
+    allow_trade: bool
+    regime: str = ""
+    reason: str = ""
+
+
+def evaluate_execution_gate(spot: float, gex_summary: dict) -> GateResult:
+    """
+    Microstructure Execution Gatekeeper.
+    Evaluates whether dealer options positioning supports volatility expansion and directional long trade execution.
+
+    Conditions:
+      1. Zero-gamma flip buffer check (spot within 0.3% of S_flip) -> Buffer Zone.
+      2. Volatility Reset (Crushing/falling IV with positive Vanna flow) -> ALLOW.
+      3. Short Gamma Expansion (macro Net_GEX < 0) -> ALLOW.
+      4. Local Gamma Vacuum (local_net_gex < 0 in immediate ±75pt spot band) -> ALLOW.
+      5. Wall Squeeze / Cascade Breakout (spot challenging or breaking Call Wall / Put Wall) -> ALLOW.
+      6. Momentum Breakout flag -> ALLOW.
+      7. Fallback: Positive GEX Pinning (dealers suppress momentum in chop) -> VETO.
+    """
+    net_gex = float(gex_summary.get('net_gex', 0.0) or 0.0)
+    local_net_gex = float(gex_summary.get('local_net_gex', net_gex) or 0.0)
+    s_flip = float(gex_summary.get('s_flip', gex_summary.get('gex_flip_point', 0.0)) or 0.0)
+    net_vanna = float(gex_summary.get('net_vanna', 0.0) or 0.0)
+    iv_trend = float(gex_summary.get('iv_trend', 0.0) or 0.0)
+    call_wall = float(gex_summary.get('call_wall', 0.0) or 0.0)
+    put_wall = float(gex_summary.get('put_wall', 0.0) or 0.0)
+    breakout_momentum = bool(gex_summary.get('breakout_momentum', False))
+
+    # 1. Zero-gamma flip buffer check (spot within 0.3% of S_flip)
+    if spot > 0 and s_flip > 0:
+        dist_ratio = abs(spot - s_flip) / spot
+        if dist_ratio < 0.003:
+            return GateResult(
+                allow_trade=False,
+                regime="Buffer Zone",
+                reason="Buffer Zone against sudden gamma flip breaks"
+            )
+
+    # 2. Volatility Reset (Crushing/falling IV with positive Vanna flow allows long delta grind)
+    if iv_trend < 0 and net_vanna > 0:
+        return GateResult(
+            allow_trade=True,
+            regime="Volatility Reset",
+            reason="Long Delta Grind Call setup"
+        )
+
+    # 3. Macro Short Gamma Expansion (Dealers amplify trend, volatility expanding)
+    if net_gex < 0:
+        return GateResult(
+            allow_trade=True,
+            regime="Short Gamma Expansion",
+            reason="Short Gamma Expansion allows volatility expansion"
+        )
+
+    # 4. Local Gamma Vacuum (Immediate spot band is short dealer gamma)
+    if local_net_gex < 0:
+        return GateResult(
+            allow_trade=True,
+            regime="Local Gamma Vacuum",
+            reason=f"Local spot band is short gamma ({local_net_gex / 1e7:.1f} Cr) — dealer hedging accelerates moves"
+        )
+
+    # 5. Wall Squeeze / Cascade Breakouts
+    if call_wall > 0 and spot >= (call_wall - 15.0):
+        return GateResult(
+            allow_trade=True,
+            regime="Call Wall Gamma Squeeze",
+            reason=f"Spot ({spot:.0f}) challenging Call Wall ({call_wall:.0f}) — dealer short squeeze acceleration"
+        )
+    if put_wall > 0 and spot <= (put_wall + 15.0):
+        return GateResult(
+            allow_trade=True,
+            regime="Put Wall Gamma Cascade",
+            reason=f"Spot ({spot:.0f}) challenging Put Wall ({put_wall:.0f}) — dealer cascade selling acceleration"
+        )
+
+    # 6. Explicit Breakout Momentum
+    if breakout_momentum:
+        return GateResult(
+            allow_trade=True,
+            regime="Momentum Breakout",
+            reason="High directional velocity / momentum override"
+        )
+
+    # 7. Positive GEX Pinning (Dealers dampen volatility, causing theta decay in chop)
+    return GateResult(
+        allow_trade=False,
+        regime="Positive GEX Pinning",
+        reason="Positive GEX Pinning (Rangebound chop between walls)"
+    )
+

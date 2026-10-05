@@ -35,6 +35,8 @@ class AlertDispatcher:
     def __init__(self):
         self.telegram_token = os.environ.get("FINTEL_TG_TOKEN", "")
         self.telegram_chat  = os.environ.get("FINTEL_TG_CHAT", "")
+        self._last_alert_times: Dict[str, float] = {}
+        self.dedup_cooldown_sec = 60.0  # Min seconds between identical alerts
 
     def fire(self, source: str, level: str, title: str, body: str, data: Optional[Dict[str, Any]] = None):
         """
@@ -44,6 +46,18 @@ class AlertDispatcher:
         body:   detail string
         data:   optional dict of raw values
         """
+        import time
+        alert_key = f"{source}:{level}:{title}"
+        now = time.time()
+        last_t = self._last_alert_times.get(alert_key, 0.0)
+        # Suppress duplicate alert if within cooldown window (unless CRITICAL with different data)
+        if level != "CRITICAL" and (now - last_t) < self.dedup_cooldown_sec:
+            return
+        elif level == "CRITICAL" and (now - last_t) < 15.0:
+            return
+
+        self._last_alert_times[alert_key] = now
+
         event = {
             "ts":     datetime.now().isoformat(),
             "source": source,

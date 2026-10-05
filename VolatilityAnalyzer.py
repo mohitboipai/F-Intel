@@ -570,7 +570,7 @@ class VolatilityAnalyzer:
                 ce_theta = 0.0
 
             if dist_ce >= 0:
-                ce_signal = "★ SAFE" if ce_prob_otm >= 85 else "✓ GOOD" if ce_prob_otm >= 75 else "~ OK" if ce_prob_otm >= 60 else "✗ RISKY"
+                ce_signal = "SAFE" if ce_prob_otm >= 85 else "OPTIMAL" if ce_prob_otm >= 75 else "BALANCED" if ce_prob_otm >= 60 else "RISKY"
             else:
                 ce_signal = "ITM"
 
@@ -589,7 +589,7 @@ class VolatilityAnalyzer:
                 pe_theta = 0.0
 
             if dist_pe >= 0:
-                pe_signal = "★ SAFE" if pe_prob_otm >= 85 else "✓ GOOD" if pe_prob_otm >= 75 else "~ OK" if pe_prob_otm >= 60 else "✗ RISKY"
+                pe_signal = "SAFE" if pe_prob_otm >= 85 else "OPTIMAL" if pe_prob_otm >= 75 else "BALANCED" if pe_prob_otm >= 60 else "RISKY"
             else:
                 pe_signal = "ITM"
 
@@ -653,7 +653,7 @@ class VolatilityAnalyzer:
                     theta = greeks.get('theta', 0)
                 except:
                     theta = 0
-                signal = "★ SAFE" if prob_otm >= 85 else "✓ GOOD" if prob_otm >= 75 else "~ OK" if prob_otm >= 60 else "✗ RISKY"
+                signal = "SAFE" if prob_otm >= 85 else "OPTIMAL" if prob_otm >= 75 else "BALANCED" if prob_otm >= 60 else "RISKY"
                 strike_rows.append({'strike': strike, 'type': otype, 'dist': dist,
                                     'prob_otm': prob_otm, 'price': price, 'theta': theta, 'signal': signal})
 
@@ -773,17 +773,26 @@ class VolatilityAnalyzer:
 
         confidence = abs(composite - 50) / 50
 
-        # ── Alert dispatch ──────────────────────────────────────────────────────
+        # ── Alert dispatch (debounced & transition-aware) ──────────────────────
         try:
+            import time
             from AlertDispatcher import fire as _ad_fire
-            if composite > 65:
-                _ad_fire("VolatilityAnalyzer", "WARNING",
-                         f"SELL VOL signal — composite {composite:.0f}",
-                         f"Action: {action} | Strategy: {strategy}")
-            elif composite < 35:
-                _ad_fire("VolatilityAnalyzer", "WARNING",
-                         f"BUY VOL signal — composite {composite:.0f}",
-                         f"Action: {action}")
+            now_ts = time.time()
+            last_ts = getattr(self, '_last_vol_alert_ts', 0.0)
+            last_act = getattr(self, '_last_vol_alert_act', '')
+            if (action != last_act and action != "NEUTRAL") or (now_ts - last_ts > 1800):
+                if composite > 65:
+                    _ad_fire("VolatilityAnalyzer", "INFO",
+                             f"SELL VOL regime — composite {composite:.0f}",
+                             f"Action: {action} | Strategy: {strategy}")
+                    self._last_vol_alert_ts = now_ts
+                    self._last_vol_alert_act = action
+                elif composite < 35:
+                    _ad_fire("VolatilityAnalyzer", "WARNING",
+                             f"BUY VOL regime — composite {composite:.0f}",
+                             f"Action: {action} | Strategy: {strategy}")
+                    self._last_vol_alert_ts = now_ts
+                    self._last_vol_alert_act = action
         except Exception:
             pass
 
@@ -919,10 +928,10 @@ class VolatilityAnalyzer:
 
         # 1. TERM STRUCTURE
         term_spread = far_atm - near_atm
-        if term_spread < -2: term_signal = "⚠️ BACKWARDATION — Big move imminent"
-        elif term_spread < -1: term_signal = "🔶 Mild backwardation — Caution"
-        elif term_spread > 1: term_signal = "✅ Contango — Normal, calm"
-        else: term_signal = "➖ Flat"
+        if term_spread < -2: term_signal = "BACKWARDATION — Big move imminent"
+        elif term_spread < -1: term_signal = "Mild backwardation — Caution"
+        elif term_spread > 1: term_signal = "Contango — Normal, calm"
+        else: term_signal = "Flat"
 
         # 2. SKEW ANALYSIS (near-term)
         near_data = exp_data.get(near_exp, [])
@@ -935,11 +944,11 @@ class VolatilityAnalyzer:
         atm_iv = near_atm if near_atm > 0 else (np.mean([p['iv'] for p in atm_range]) if atm_range else 0)
 
         skew_ratio = put_iv_avg / atm_iv if atm_iv > 0 else 1.0
-        if skew_ratio > 1.25: skew_signal = "🔴 STEEP PUT SKEW — Heavy downside hedging"
-        elif skew_ratio > 1.10: skew_signal = "🟠 Elevated put skew — Mild fear"
-        elif skew_ratio < 0.85: skew_signal = "🔵 CALL SKEW — Upside demand"
-        elif skew_ratio < 0.95: skew_signal = "🟢 Mild call skew — Bullish tilt"
-        else: skew_signal = "⚪ Balanced — No directional tilt"
+        if skew_ratio > 1.25: skew_signal = "STEEP PUT SKEW — Heavy downside hedging"
+        elif skew_ratio > 1.10: skew_signal = "Elevated put skew — Mild fear"
+        elif skew_ratio < 0.85: skew_signal = "CALL SKEW — Upside demand"
+        elif skew_ratio < 0.95: skew_signal = "Mild call skew — Bullish tilt"
+        else: skew_signal = "Balanced — No directional tilt"
 
         # 3. EXPECTED MOVE from ATM IV
         if atm_iv > 0:
@@ -1219,7 +1228,7 @@ class VolatilityAnalyzer:
                                       f'border-radius:6px;font-size:11px;border:1px solid {clr};margin-right:6px;">'
                                       f'{a["strike"]:.0f} {a["type"]} ({a["iv"]:.1f}% IV) [{a["expiry"]}]</span>')
                         anomalous_html = f'''<div style="margin-top:10px;">
-                            <span style="color:{YELLOW};font-size:12px;font-weight:600;">🎯 SMART MONEY ZONES: </span>
+                            <span style="color:{YELLOW};font-size:12px;font-weight:600;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>SMART MONEY ZONES: </span>
                             {badges}</div>'''
 
                     prediction_panel = f'''
@@ -1284,9 +1293,9 @@ class VolatilityAnalyzer:
                         <!-- Action Bar -->
                         <div style="display:flex;align-items:center;gap:20px;padding:10px 16px;margin-top:12px;
                                     background:#12122a;border-radius:8px;border:1px solid #2a2a4a;">
-                            <div><span style="color:{MUTED};font-size:12px;">⚡ ACTION: </span>
+                            <div><span style="color:{MUTED};font-size:12px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>ACTION: </span>
                                  <span style="color:{dir_color};font-size:14px;font-weight:700;">{pred['action']}</span></div>
-                            <div><span style="color:{MUTED};font-size:12px;">📋 STRATEGY: </span>
+                            <div><span style="color:{MUTED};font-size:12px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>STRATEGY: </span>
                                  <span style="color:{WHITE};font-size:13px;">{pred['strategy']}</span></div>
                             <div style="display:flex;align-items:center;">
                             <div style="text-align:right;margin-right:15px;">
@@ -1328,7 +1337,7 @@ class VolatilityAnalyzer:
         <div><span class="title">IV SURFACE INTELLIGENCE</span>
              <span style="color:{MUTED};font-size:14px;">  |  {self.symbol}</span></div>
         <div class="spot">Spot: {spot:,.0f}</div>
-        <div><span class="live">⚡ LIVE</span>
+        <div><span class="live"><span class="pulse-dot"></span> LIVE</span>
              <span style="color:{MUTED};font-size:11px;"> Auto-refresh: 10s</span></div>
     </div>
     {plotly_html}
@@ -2232,9 +2241,9 @@ class VolatilityAnalyzer:
                     em_upper = spot + em_straddle
                     em_lower = spot - em_straddle
                     if call_wall > 0 and call_wall < em_upper:
-                        print(f"  ⚠ Call Wall ({call_wall}) is INSIDE EM upper")
+                        print(f"  [!] Call Wall ({call_wall}) is INSIDE EM upper")
                     if put_wall > 0 and put_wall > em_lower:
-                        print(f"  ⚠ Put Wall ({put_wall}) is INSIDE EM lower")
+                        print(f"  [!] Put Wall ({put_wall}) is INSIDE EM lower")
                 except Exception as e:
                     print(f"  OI analysis error: {e}")
 
@@ -2313,10 +2322,10 @@ class VolatilityAnalyzer:
                         
                         # Signal
                         signal = ""
-                        if prob_otm >= 85: signal = "★ SAFE"
-                        elif prob_otm >= 75: signal = "✓ GOOD"
-                        elif prob_otm >= 60: signal = "~ OK"
-                        else: signal = "✗ RISKY"
+                        if prob_otm >= 85: signal = "SAFE"
+                        elif prob_otm >= 75: signal = "OPTIMAL"
+                        elif prob_otm >= 60: signal = "BALANCED"
+                        else: signal = "RISKY"
                         
                         print(f"{strike:>8.0f} {otype:>4} {dist:>+7.0f} {prob_touch:>8.1f}% {prob_otm:>7.1f}% {price:>7.2f} {theta:>7.2f} {signal:>10}")
                 
@@ -2395,205 +2404,582 @@ class VolatilityAnalyzer:
         except KeyboardInterrupt:
             print("\nExiting Option Seller Advisor...")
     _BUILDER_TERMINAL_SHELL = '''
-<div class="sb-workspace">
-    <!-- Left Sidebar: Presets, Live Positions, AI Wizard -->
-    <aside class="sb-sidebar">
-        <div class="sb-nav-tabs">
-            <button class="sb-subtab-btn active" data-subtab="sb-subtab-ready" onclick="StrategyBuilder.switchSubTab('sb-subtab-ready')">Presets</button>
-            <button class="sb-subtab-btn" data-subtab="sb-subtab-portfolio" onclick="StrategyBuilder.switchSubTab('sb-subtab-portfolio')">Positions <span id="sb-pos-badge" style="background:#00e5ff; color:#131722; border-radius:8px; padding:1px 5px; font-size:9px; margin-left:3px; display:none;">0</span></button>
-            <button class="sb-subtab-btn" data-subtab="sb-subtab-ai" onclick="StrategyBuilder.switchSubTab('sb-subtab-ai')">AI Wizard</button>
-            <button class="sb-subtab-btn" onclick="window.open('/builder', '_blank')" style="color:#00e5ff; font-weight:700;">Backtest Studio ↗</button>
+<div class="sb-container">
+    <!-- Top Mode Switcher Bar -->
+    <div class="sb-main-nav">
+        <div class="sb-main-nav-left">
+            <button id="sb-nav-studio-btn" class="sb-main-nav-btn active" onclick="StrategyBuilder.switchMainMode('studio')">
+                <svg class="sb-nav-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span class="sb-nav-title">STRATEGY STUDIO & TRACKER</span>
+            </button>
+            <button id="sb-nav-backtest-btn" class="sb-main-nav-btn" onclick="StrategyBuilder.switchMainMode('backtest')">
+                <svg class="sb-nav-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                <span class="sb-nav-title">HISTORICAL BACKTEST ENGINE</span>
+            </button>
         </div>
-
-        <!-- Presets SubTab -->
-        <div id="sb-subtab-ready" class="sb-subtab-content active">
-            <div class="sb-category">
-                <div class="sb-category-title" style="color:#00e676;">Bullish</div>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Bull Call Spread')">Bull Call Spread <span>↗</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Bull Put Spread')">Bull Put Spread <span>↗</span></button>
+        <div class="sb-main-nav-right">
+            <div class="sb-spot-pill">
+                <span class="sb-spot-label">NIFTY SPOT</span>
+                <span id="sb-spot-display" class="sb-spot-num">--</span>
             </div>
-            <div class="sb-category">
-                <div class="sb-category-title" style="color:#ff3366;">Bearish</div>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Bear Put Spread')">Bear Put Spread <span>↘</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Bear Call Spread')">Bear Call Spread <span>↘</span></button>
-            </div>
-            <div class="sb-category">
-                <div class="sb-category-title" style="color:#00e5ff;">Neutral / Vol Selling</div>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Short Straddle')">Short Straddle <span>🎯</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Short Strangle')">Short Strangle <span>🎯</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Iron Condor')">Iron Condor <span>🛡</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Iron Butterfly')">Iron Butterfly <span>🛡</span></button>
-            </div>
-            <div class="sb-category">
-                <div class="sb-category-title" style="color:#ffd54f;">Ratio Backspreads</div>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Call Ratio Backspread')">Call Ratio Backspread <span>🚀</span></button>
-                <button class="sb-preset-btn" onclick="StrategyBuilder.buildStrategy('Put Ratio Backspread')">Put Ratio Backspread <span>⚡</span></button>
-            </div>
+            <button class="sb-btn-action" onclick="StrategyBuilder.openOrderbook()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <span>P&L History</span>
+            </button>
         </div>
+    </div>
 
-        <!-- Portfolio SubTab -->
-        <div id="sb-subtab-portfolio" class="sb-subtab-content">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <span style="font-size:11px; font-weight:700; color:#fff;">Live Paper Trades</span>
-                <button onclick="StrategyBuilder.openOrderbook()" style="background:transparent; border:1px solid #2a2e39; color:#868993; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;">P&L History</button>
-            </div>
-            <div id="sb-active-positions-container">
-                <div style="color:#868993; font-size:12px; text-align:center; padding: 24px 0;">Loading paper positions...</div>
-            </div>
-        </div>
-
-        <!-- AI Wizard SubTab -->
-        <div id="sb-subtab-ai" class="sb-subtab-content">
-            <button id="sb-btn-fetch-wizard" onclick="StrategyBuilder.fetchWizardRecommendation()" style="width:100%; padding:8px 12px; background:linear-gradient(135deg, #00e5ff, #00b0ff); color:#000; border:none; border-radius:6px; font-size:11px; font-weight:800; cursor:pointer; margin-bottom:8px;">⚡ Suggest AI Strategy</button>
-            <div style="font-size:10px; font-weight:800; color:#868993; text-transform:uppercase; margin-bottom:6px;">Today's Live Recommendations</div>
-            <div id="sb-ai-presets-container" style="display:flex; flex-direction:column; gap:8px;">
-                <div style="color:#868993; font-size:11px; text-align:center; padding: 18px 0;">No AI recommendations yet today.</div>
-            </div>
-        </div>
-    </aside>
-
-    <!-- Main Strategy Builder Panel -->
-    <div class="sb-dashboard">
-        <!-- Top Row: Payoff Chart + Strategy Summary & Greeks -->
-        <div class="sb-top-grid">
-            <!-- Chart Card -->
-            <div class="sb-card" style="display:flex; flex-direction:column;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <span style="font-size:12px; font-weight:800; color:#00e5ff; letter-spacing:0.8px;">INTERACTIVE PAYOFF PROFILE</span>
-                    <span style="font-size:11px; color:#868993;">NIFTY Spot: <strong id="sb-spot-display" style="color:#fff; font-family:var(--font-mono);">--</strong></span>
+    <!-- 1. LIVE STRATEGY STUDIO VIEW -->
+    <div id="sb-studio-view" class="sb-mode-view">
+        <div class="sb-workspace">
+            <!-- Left Sidebar: Active Strategies List ONLY -->
+            <aside class="sb-sidebar">
+                <div class="sb-sidebar-header">
+                    <div class="sb-sidebar-title-row">
+                        <span class="sb-sidebar-title">ACTIVE STRATEGIES</span>
+                        <span id="sb-pos-badge" class="sb-badge-count">0</span>
+                    </div>
+                    <button class="sb-new-strat-btn" onclick="StrategyBuilder.newCustomStrategy()">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>New Custom Strategy</span>
+                    </button>
                 </div>
-                <div class="sb-controls-row">
-                    <div class="sb-slider-group">
-                        <label><span>Spot Shift</span> <span id="sb-val-target-spot" style="font-family:var(--font-mono); color:#00e676;">+0.0%</span></label>
-                        <input type="range" id="sb-slide-spot" min="-15" max="15" value="0" step="0.5">
-                    </div>
-                    <div class="sb-slider-group">
-                        <label><span>Target Date</span> <span id="sb-val-target-date" style="font-family:var(--font-mono);">T+0D</span></label>
-                        <input type="range" id="sb-slide-date" min="0" max="30" value="0" step="1">
-                    </div>
-                    <div class="sb-slider-group">
-                        <label><span>Target Time</span> <span id="sb-val-target-time" style="font-family:var(--font-mono);">15:30</span></label>
-                        <input type="range" id="sb-slide-time" min="0" max="25" value="25" step="1">
-                    </div>
+                <div id="sb-active-positions-container" class="sb-positions-list">
+                    <div class="sb-empty-state">Loading active paper positions...</div>
                 </div>
-                <div id="sb-payoff-chart" style="height:320px; width:100%;"></div>
-                <div style="text-align:center; font-size:13px; font-weight:700; color:#868993; margin-top:4px;">
-                    Projected P&L: <span id="sb-projected-profit" style="font-family:var(--font-mono); font-size:15px; color:#00e676;">₹0</span>
-                </div>
-            </div>
+            </aside>
 
-            <!-- Summary Card -->
-            <div class="sb-card" style="display:flex; flex-direction:column; justify-content:space-between;">
-                <div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                        <h3 id="sb-summary-strategy-name" style="font-size:14px; font-weight:800; color:#fff; margin:0;">Custom Strategy</h3>
-                        <span class="sb-badge sb-badge-cyan">BSM MODEL</span>
+            <!-- Right Main Panel -->
+            <div class="sb-dashboard">
+                <!-- Top Metric Strip -->
+                <div class="sb-metric-strip">
+                    <div class="sb-strat-identity">
+                        <h2 id="sb-summary-strategy-name">Custom Strategy</h2>
+                        <span id="sb-summary-type-badge" class="sb-badge-tag sb-tag-custom">BSM MODEL</span>
                     </div>
-                    <div class="sb-summary-grid">
-                        <div class="sb-stat-box">
-                            <div class="sb-stat-label">Max Profit</div>
-                            <div class="sb-stat-value" id="sb-stat-max-profit" style="color:#00e676;">₹0</div>
+                    <div class="sb-stats-cards">
+                        <div class="sb-stat-tile">
+                            <div class="sb-stat-kpi-label">Max Profit</div>
+                            <div class="sb-stat-kpi-val text-green" id="sb-stat-max-profit">₹0</div>
                         </div>
-                        <div class="sb-stat-box">
-                            <div class="sb-stat-label">Max Loss</div>
-                            <div class="sb-stat-value" id="sb-stat-max-loss" style="color:#ff3366;">₹0</div>
+                        <div class="sb-stat-tile">
+                            <div class="sb-stat-kpi-label">Max Loss</div>
+                            <div class="sb-stat-kpi-val text-red" id="sb-stat-max-loss">₹0</div>
                         </div>
-                        <div class="sb-stat-box">
-                            <div class="sb-stat-label">Prob of Profit</div>
-                            <div class="sb-stat-value" id="sb-stat-pop" style="color:#00e5ff;">0.0%</div>
+                        <div class="sb-stat-tile">
+                            <div class="sb-stat-kpi-label">Prob of Profit</div>
+                            <div class="sb-stat-kpi-val text-cyan" id="sb-stat-pop">0.0%</div>
                         </div>
-                        <div class="sb-stat-box">
-                            <div class="sb-stat-label">Net Premium</div>
-                            <div class="sb-stat-value" id="sb-stat-premium" style="color:#ffd54f;">₹0</div>
+                        <div class="sb-stat-tile">
+                            <div class="sb-stat-kpi-label">Net Premium</div>
+                            <div class="sb-stat-kpi-val text-yellow" id="sb-stat-premium">₹0</div>
+                        </div>
+                        <div class="sb-stat-tile">
+                            <div class="sb-stat-kpi-label">Projected P&L</div>
+                            <div class="sb-stat-kpi-val text-green" id="sb-projected-profit">₹0</div>
                         </div>
                     </div>
-                    <div style="background:var(--bg-canvas,#131722); padding:10px 12px; border-radius:6px; border:1px solid var(--border-subtle,#2a2e39); margin-bottom:12px;">
-                        <div style="display:flex; justify-content:space-between; font-size:11px;">
-                            <span style="color:#868993;">Expiry Breakevens:</span>
-                            <span id="sb-stat-breakevens" style="font-family:var(--font-mono); font-weight:700; color:#fff;">-</span>
+                    <div class="sb-greeks-pill-box">
+                        <div class="sb-pill-item" title="Net Delta (Δ)"><span class="greek-sym">Δ</span> <span id="sb-greek-delta">0.00</span></div>
+                        <div class="sb-pill-item" title="Net Theta (θ) per day"><span class="greek-sym">θ</span> <span id="sb-greek-theta">0.00</span></div>
+                        <div class="sb-pill-item" title="Net Gamma (Γ)"><span class="greek-sym">Γ</span> <span id="sb-greek-gamma">0.0000</span></div>
+                        <div class="sb-pill-item" title="Net Vega (ν)"><span class="greek-sym">ν</span> <span id="sb-greek-vega">0.00</span></div>
+                    </div>
+                </div>
+
+                <!-- Hero Payoff Chart Card -->
+                <div class="sb-hero-chart-card">
+                    <div class="sb-chart-header">
+                        <div class="sb-chart-title-group">
+                            <span class="sb-section-title">PAYOFF PROFILE (NIFTY LOT: 65)</span>
+                            <div class="sb-breakevens-pill">
+                                <span class="sb-be-label">Breakevens:</span> <strong id="sb-stat-breakevens">-</strong>
+                            </div>
+                        </div>
+                        <div class="sb-quick-chips">
+                            <span class="sb-chip-label">Quick Shift:</span>
+                            <button class="sb-chip-btn" onclick="StrategyBuilder.setSpotShift(-2)">-2%</button>
+                            <button class="sb-chip-btn" onclick="StrategyBuilder.setSpotShift(-1)">-1%</button>
+                            <button class="sb-chip-btn active" id="sb-chip-spot-0" onclick="StrategyBuilder.setSpotShift(0)">0% Spot</button>
+                            <button class="sb-chip-btn" onclick="StrategyBuilder.setSpotShift(1)">+1%</button>
+                            <button class="sb-chip-btn" onclick="StrategyBuilder.setSpotShift(2)">+2%</button>
+                            <button class="sb-chip-btn sb-chip-reset" onclick="StrategyBuilder.resetSimulation()">
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                                <span>Reset</span>
+                            </button>
                         </div>
                     </div>
+
+                    <!-- Slider Controls Bar -->
+                    <div class="sb-controls-toolbar">
+                        <div class="sb-slider-item">
+                            <div class="sb-slider-header">
+                                <span class="sb-slider-label">Spot Shift</span>
+                                <span id="sb-val-target-spot" class="sb-slider-val text-green">+0.0% | --</span>
+                            </div>
+                            <input type="range" id="sb-slide-spot" min="-15" max="15" value="0" step="0.5">
+                        </div>
+                        <div class="sb-slider-item">
+                            <div class="sb-slider-header">
+                                <span class="sb-slider-label">Target Date</span>
+                                <span id="sb-val-target-date" class="sb-slider-val">T+0D</span>
+                            </div>
+                            <input type="range" id="sb-slide-date" min="0" max="30" value="0" step="1">
+                        </div>
+                        <div class="sb-slider-item">
+                            <div class="sb-slider-header">
+                                <span class="sb-slider-label">Target Time</span>
+                                <span id="sb-val-target-time" class="sb-slider-val">15:30</span>
+                            </div>
+                            <input type="range" id="sb-slide-time" min="0" max="25" value="25" step="1">
+                        </div>
+                    </div>
+
+                    <!-- Hero Plotly Chart -->
+                    <div id="sb-payoff-chart" style="height: 460px; width: 100%;"></div>
                 </div>
-                <div>
-                    <div style="font-size:10px; font-weight:800; color:#868993; text-transform:uppercase; margin-bottom:6px;">Net Strategy Greeks</div>
-                    <div class="sb-greeks-row">
-                        <div class="sb-greek-box"><div class="sb-greek-label">Delta (Δ)</div><div class="sb-greek-value" id="sb-greek-delta">0.00</div></div>
-                        <div class="sb-greek-box"><div class="sb-greek-label">Theta (θ)</div><div class="sb-greek-value" id="sb-greek-theta">0.00</div></div>
-                        <div class="sb-greek-box"><div class="sb-greek-label">Gamma (Γ)</div><div class="sb-greek-value" id="sb-greek-gamma">0.0000</div></div>
-                        <div class="sb-greek-box"><div class="sb-greek-label">Vega (ν)</div><div class="sb-greek-value" id="sb-greek-vega">0.00</div></div>
+
+                <!-- Live Trade Tracker & Tactical Guidance Panel -->
+                <div id="sb-live-guidance-panel" style="display:none; margin-bottom:14px;"></div>
+
+                <!-- Active Strategy Legs Basket Card -->
+                <div class="sb-basket-card">
+                    <div class="sb-card-header">
+                        <span class="sb-section-title">ACTIVE STRATEGY LEGS</span>
+                        <div class="sb-btn-row">
+                            <button onclick="StrategyBuilder.clearBasket()" class="sb-btn-secondary">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                                <span>Clear All</span>
+                            </button>
+                            <button onclick="StrategyBuilder.deployStrategy()" class="sb-btn-primary">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                                <span>Deploy Paper Trade</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="sb-table-responsive">
+                        <table class="sb-table">
+                            <thead>
+                                <tr>
+                                    <th>Side</th>
+                                    <th>Lots (x65)</th>
+                                    <th>Expiry</th>
+                                    <th>Strike</th>
+                                    <th>Type</th>
+                                    <th>Entry Price</th>
+                                    <th>IV</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sb-basket-body">
+                                <tr><td colspan="8" class="sb-empty-cell">No active legs. Click an active strategy on the left or add legs (+B / +S) from the chain below.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Option Chain Card (Greek Waterfall & ATM Lock) -->
+                <div class="sb-chain-card">
+                    <div class="sb-chain-header">
+                        <div class="sb-chain-header-left">
+                            <span class="sb-section-title">OPTION CHAIN & GREEK WATERFALL</span>
+                            <select id="sb-expiry-select" class="sb-select"></select>
+                        </div>
+                        <div class="sb-chain-actions">
+                            <button id="sb-btn-atm-lock" class="sb-toggle-btn active" onclick="StrategyBuilder.toggleAtmLock()">
+                                <svg class="sb-lock-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                                <span class="sb-lock-label">ATM Lock: ON</span>
+                            </button>
+                            <button class="sb-btn-secondary" onclick="StrategyBuilder.centerAtm()">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="22" y1="12" x2="18" y2="12"/><line x1="6" y1="12" x2="2" y2="12"/><line x1="12" y1="6" x2="12" y2="2"/><line x1="12" y1="22" x2="12" y2="18"/></svg>
+                                <span>Center ATM</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="sb-chain-wrapper">
+                        <table class="sb-chain-table">
+                            <thead>
+                                <tr>
+                                    <th colspan="4" class="sb-th-call-grp">CALL GREEKS & PRICING</th>
+                                    <th rowspan="2" class="sb-strike-col">STRIKE</th>
+                                    <th colspan="4" class="sb-th-put-grp">PUT PRICING & GREEKS</th>
+                                </tr>
+                                <tr>
+                                    <th title="Delta">Call Δ</th>
+                                    <th title="Theta per day">Call θ</th>
+                                    <th title="Implied Volatility">Call IV</th>
+                                    <th style="min-width:140px;">Call LTP</th>
+                                    <th style="min-width:140px;">Put LTP</th>
+                                    <th title="Implied Volatility">Put IV</th>
+                                    <th title="Theta per day">Put θ</th>
+                                    <th title="Delta">Put Δ</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sb-chain-body">
+                                <tr><td colspan="9" class="sb-empty-cell">Loading Greek waterfall chain data...</td></tr>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
             </div>
         </div>
+    </div>
 
-        <!-- Middle Row: Leg Builder Basket -->
-        <div class="sb-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                <div style="font-size:12px; font-weight:800; color:#00e5ff; letter-spacing:0.8px;">ACTIVE STRATEGY LEGS</div>
-                <div style="display:flex; gap:8px;">
-                    <button onclick="StrategyBuilder.clearBasket()" style="padding:4px 10px; background:transparent; border:1px solid #2a2e39; color:#868993; border-radius:4px; font-size:11px; cursor:pointer;">Clear All</button>
-                    <button onclick="StrategyBuilder.deployStrategy()" style="padding:4px 12px; background:#00e676; color:#131722; font-weight:800; border:none; border-radius:4px; font-size:11px; cursor:pointer;">Deploy Paper Trade 🚀</button>
+    <!-- 2. EMBEDDED HISTORICAL BACKTEST ENGINE VIEW -->
+    <div id="sb-backtest-view" class="sb-mode-view" style="display:none;">
+        <div class="sb-backtest-container">
+            <!-- Backtest Control Panel -->
+            <div class="bt-control-panel">
+                <div class="bt-input-group" style="min-width: 155px;">
+                    <label>Engine Mode</label>
+                    <select id="bt-mode-select" onchange="onBacktestModeChange()">
+                        <option value="intraday" selected>⚡ Intraday Mode (Square-Off 15:20)</option>
+                        <option value="daily">📅 Macro / Swing Mode (Hold Overnight)</option>
+                    </select>
+                </div>
+                <div class="bt-input-group" style="min-width: 235px;">
+                    <label>Strategy System</label>
+                    <select id="bt-strategy-select" onchange="onStrategySelectChange()">
+                        <optgroup label="⚡ Intraday Momentum &amp; Gamma Coils">
+                            <option value="AFTERNOON_GAMMA_COIL" selected>⚡ Afternoon Gamma Coil Breakout (13:15–14:20 Compression)</option>
+                            <option value="OI_VELOCITY_SURGE">🌊 OI Velocity Surge Squeeze (Institutional Flow Squeeze)</option>
+                            <option value="CONVEXITY_MAXIMIZER">💎 Convexity Profit Maximizer (+140% Runner, Breakeven Stop)</option>
+                            <option value="ROCKET_OTM">🚀 OTM Convexity Rocket (Vanna/Volga Explosion ₹15–₹45)</option>
+                            <option value="INTRADAY_CONVEXITY_ROCKET">⚡ Intraday Convexity Rocket (0DTE/Tick Breakout)</option>
+                            <option value="MOMENTUM_DSP">⚡ Momentum &amp; DSP Breakout (ATM / SuperSmoother)</option>
+                            <option value="INTRADAY_MOMENTUM_DSP">⚡ Intraday Momentum &amp; DSP Breakout (ATM Scalp)</option>
+                        </optgroup>
+                        <optgroup label="🎯 Swing &amp; Macro Trend Radars">
+                            <option value="RADAR_TREND">🎯 All-Weather Trend-Aligned Radar (Macro 20-EMA + GEX)</option>
+                            <option value="RADAR_ATM">🎯 Option Buyer Radar (ATM Delta ~0.50)</option>
+                            <option value="RADAR_OTM">🚀 Option Buyer Radar (OTM Gamma Acceleration)</option>
+                        </optgroup>
+                        <optgroup label="⚖️ Option Selling &amp; Theta Harvesting">
+                            <option value="SHORT_STRADDLE">⚖️ Short Straddle (Option Seller / Theta Decay)</option>
+                            <option value="SHORT_STRANGLE">⚖️ Short Strangle (Option Seller / OTM Theta Decay)</option>
+                            <option value="IRON_CONDOR">🛡️ Iron Condor (Defined Risk Winged Credit Spread)</option>
+                            <option value="BULL_PUT_SPREAD">📈 Bull Put Spread (Credit Spread / Support Defense)</option>
+                            <option value="BEAR_CALL_SPREAD">📉 Bear Call Spread (Credit Spread / Resistance Defense)</option>
+                        </optgroup>
+                        <optgroup label="📊 Volatility &amp; Move Forecasting">
+                            <option value="GEX_MOVES">📊 GEX Expected Move System (Regime &amp; Move Forecaster)</option>
+                        </optgroup>
+                    </select>
+                </div>
+                <div class="bt-input-group" id="bt-grp-lookback" style="min-width: 130px;">
+                    <label>Time Horizon</label>
+                    <select id="bt-days-select" onchange="onHorizonChange()">
+                        <option value="30">30 Days</option>
+                        <option value="90">90 Days</option>
+                        <option value="180">180 Days</option>
+                        <option value="365" selected>365 Days (1 Yr)</option>
+                        <option value="500">Max Historical (~2 Yrs)</option>
+                        <option value="custom">📅 Custom Date Range</option>
+                    </select>
+                </div>
+                <div class="bt-input-group" id="bt-grp-start-date" style="display:none; min-width: 120px;">
+                    <label>From Date</label>
+                    <input type="date" id="bt-start-date" value="2024-10-01">
+                </div>
+                <div class="bt-input-group" id="bt-grp-end-date" style="display:none; min-width: 120px;">
+                    <label>To Date</label>
+                    <input type="date" id="bt-end-date" value="2026-09-25">
+                </div>
+                <div class="bt-input-group" style="min-width: 165px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>Capital (₹)</label>
+                        <div style="display:flex; gap:3px;">
+                            <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setStudioCapital(50000)">50K</span>
+                            <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setStudioCapital(100000)">1L</span>
+                            <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setStudioCapital(200000)">2L</span>
+                            <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setStudioCapital(500000)">5L</span>
+                        </div>
+                    </div>
+                    <input type="number" id="bt-capital-input" value="100000" min="5000" step="10000" style="width:100%;">
+                </div>
+                <div class="bt-input-group" style="min-width: 175px;">
+                    <label>Position Sizing Mode</label>
+                    <select id="bt-sizing-mode-select" onchange="onSizingModeChange()">
+                        <option value="MAX_CAPITAL" selected>🚀 Max Lots (All Capital Compounding)</option>
+                        <option value="FIXED_LOTS">📦 Fixed Lot Size</option>
+                    </select>
+                </div>
+                <div class="bt-input-group" id="bt-grp-fixed-lots" style="min-width: 80px; display:none;">
+                    <label>Fixed Lots</label>
+                    <input type="number" id="bt-lots-input" value="1" min="1" max="100">
+                </div>
+                <div class="bt-input-group" style="min-width: 175px;">
+                    <label>Target Execution Mode</label>
+                    <div class="bt-pill-group" style="display:flex; background:#0b0e14; border:1px solid #232733; border-radius:4px; padding:2px;">
+                        <button type="button" class="bt-mode-pill active" id="btn-mode-both" onclick="setTargetMode('BOTH')" style="flex:1; border:none; background:#00e5ff; color:#0b0f19; font-weight:700; font-size:10px; padding:4px 6px; border-radius:3px; cursor:pointer;">Both T1 &amp; T2</button>
+                        <button type="button" class="bt-mode-pill" id="btn-mode-t1" onclick="setTargetMode('T1_ONLY')" style="flex:1; border:none; background:transparent; color:#94a3b8; font-weight:600; font-size:10px; padding:4px 6px; border-radius:3px; cursor:pointer;">T1 Only</button>
+                        <button type="button" class="bt-mode-pill" id="btn-mode-t2" onclick="setTargetMode('T2_ONLY')" style="flex:1; border:none; background:transparent; color:#94a3b8; font-weight:600; font-size:10px; padding:4px 6px; border-radius:3px; cursor:pointer;">T2 Only</button>
+                    </div>
+                    <input type="hidden" id="bt-target-mode-val" value="BOTH">
+                </div>
+                <div class="bt-input-group" id="bt-grp-t1" style="min-width: 110px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>Target 1 Exit</label>
+                        <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setCustomT1(50)">+50%</span>
+                    </div>
+                    <div style="display:flex; align-items:center; position:relative;">
+                        <input type="number" id="bt-target-input" value="50" min="5" max="1000" step="5" style="width:100%; padding-right:20px;" onchange="onCustomParamsChange()">
+                        <span style="position:absolute; right:7px; font-size:11px; color:#64748b; pointer-events:none;">%</span>
+                    </div>
+                </div>
+                <div class="bt-input-group" id="bt-grp-book-t1" style="min-width: 115px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>Book % at T1</label>
+                        <span style="font-size:9px; color:#10b981; cursor:pointer; font-weight:700;" onclick="setBookT1(50)">Half (50%)</span>
+                    </div>
+                    <div style="display:flex; align-items:center; position:relative;">
+                        <input type="number" id="bt-book-t1-input" value="50" min="1" max="100" step="5" style="width:100%; padding-right:20px;" onchange="onCustomParamsChange()">
+                        <span style="position:absolute; right:7px; font-size:11px; color:#64748b; pointer-events:none;">%</span>
+                    </div>
+                </div>
+                <div class="bt-input-group" id="bt-grp-t2" style="min-width: 115px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>Target 2 (Runner)</label>
+                        <span style="font-size:9px; color:#00e5ff; cursor:pointer;" onclick="setCustomT2(140)">+140%</span>
+                    </div>
+                    <div style="display:flex; align-items:center; position:relative;">
+                        <input type="number" id="bt-target2-input" value="140" min="10" max="2000" step="10" style="width:100%; padding-right:20px;" onchange="onCustomParamsChange()">
+                        <span style="position:absolute; right:7px; font-size:11px; color:#64748b; pointer-events:none;">%</span>
+                    </div>
+                </div>
+                <div class="bt-input-group" style="min-width: 100px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>Stop Loss</label>
+                        <span style="font-size:9px; color:#ef4444; cursor:pointer;" onclick="setCustomSL(30)">-30%</span>
+                    </div>
+                    <div style="display:flex; align-items:center; position:relative;">
+                        <input type="number" id="bt-sl-input" value="30" min="5" max="95" step="5" style="width:100%; padding-right:20px;" onchange="onCustomParamsChange()">
+                        <span style="position:absolute; right:7px; font-size:11px; color:#64748b; pointer-events:none;">%</span>
+                    </div>
+                </div>
+                <div class="bt-input-group" style="min-width: 155px;">
+                    <label>Trailing SL Policy</label>
+                    <select id="bt-trailing-sl-select" onchange="onCustomParamsChange()">
+                        <option value="BREAKEVEN" selected>Trail to Breakeven on T1 (0% Risk)</option>
+                        <option value="LOCK_PROFIT">Lock +15% Profit on T1</option>
+                        <option value="DYNAMIC">Dynamic High-Water Mark Trail</option>
+                        <option value="MOMENTUM_REVERSAL">Momentum Reversal (9-EMA / DSP)</option>
+                        <option value="FIXED">Fixed Initial Stop Loss</option>
+                    </select>
+                </div>
+                <div class="bt-input-group" style="min-width: 110px;">
+                    <label>Min Confluence</label>
+                    <select id="bt-conf-select" onchange="onCustomParamsChange()">
+                        <option value="40">≥ 40 (All Signals)</option>
+                        <option value="50" selected>≥ 50 (Balanced)</option>
+                        <option value="60">≥ 60 (High Conviction)</option>
+                        <option value="70">≥ 70 (Elite Squeeze)</option>
+                    </select>
+                </div>
+                <div class="bt-input-group" style="min-width: 135px; justify-content:center;">
+                    <label>Filters &amp; Gates</label>
+                    <div style="display:flex; gap:8px; align-items:center; height:28px;">
+                        <label style="display:flex; align-items:center; gap:4px; font-size:10px; cursor:pointer; color:#cbd5e1; text-transform:none; margin:0;">
+                            <input type="checkbox" id="bt-gatekeeper-chk" checked style="accent-color:#00e5ff; width:13px; height:13px; cursor:pointer;" onchange="onCustomParamsChange()"> Gatekeeper
+                        </label>
+                        <label style="display:flex; align-items:center; gap:4px; font-size:10px; cursor:pointer; color:#cbd5e1; text-transform:none; margin:0;">
+                            <input type="checkbox" id="bt-trend-chk" style="accent-color:#00e5ff; width:13px; height:13px; cursor:pointer;" onchange="onCustomParamsChange()"> 20-EMA
+                        </label>
+                    </div>
+                </div>
+                <div class="bt-btn-group">
+                    <button id="btn-run-backtest" class="bt-run-btn" onclick="runStudioBacktest()">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                        <span>Run Backtest</span>
+                    </button>
+                    <button id="btn-show-factors" class="sb-btn-secondary" onclick="openStrategyFactorsModal()" title="View quantitative indicators, weights, and triggers">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                        <span>Factors &amp; Confluence</span>
+                    </button>
+                    <button id="btn-export-csv" class="sb-btn-secondary" onclick="exportTradesToCsv()" style="display:none;">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        <span>Export CSV</span>
+                    </button>
                 </div>
             </div>
-            <table class="sb-table">
-                <thead>
-                    <tr>
-                        <th>Side</th>
-                        <th>Lots (x65)</th>
-                        <th>Expiry</th>
-                        <th>Strike</th>
-                        <th>Type</th>
-                        <th>Entry Price</th>
-                        <th>IV</th>
-                        <th>Del</th>
-                    </tr>
-                </thead>
-                <tbody id="sb-basket-body">
-                    <tr><td colspan="8" style="text-align:center; color:#868993; padding: 24px 0;">No active legs. Click preset on left or +B / +S from option chain below.</td></tr>
-                </tbody>
-            </table>
-        </div>
 
-        <!-- Bottom Row: Option Chain with Quick Add Buttons -->
-        <div class="sb-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <div style="font-size:12px; font-weight:800; color:#00e5ff; letter-spacing:0.8px;">OPTION CHAIN & QUICK LEG SELECTOR</div>
-                <div style="display:flex; gap:10px; align-items:center;">
-                    <select id="sb-expiry-select" style="padding:4px 8px; border-radius:4px; background:#131722; color:#fff; border:1px solid #2a2e39; font-size:11px;"></select>
-                    <div class="sb-action-btn-group">
-                        <button id="sb-view-ltp" class="active" onclick="StrategyBuilder.setChainView('LTP')">LTP & OI</button>
-                        <button id="sb-view-greeks" onclick="StrategyBuilder.setChainView('GREEKS')">GREEKS</button>
+            <!-- Active Strategy Intelligence & Confluence Matrix Card -->
+            <div id="bt-strategy-intel-card" style="background:#111520; border:1px solid #1f2535; border-left:3px solid #00e5ff; border-radius:6px; padding:10px 14px; margin-top:10px; margin-bottom:12px; font-size:11px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span style="font-weight:700; color:#00e5ff; text-transform:uppercase; letter-spacing:0.5px;" id="bt-intel-name">💎 Convexity Profit Maximizer</span>
+                        <span style="background:rgba(0,229,255,0.12); color:#00e5ff; padding:2px 6px; border-radius:3px; font-size:9.5px; font-weight:600;" id="bt-intel-category">Asymmetric Options Buyer</span>
+                    </div>
+                    <a href="javascript:void(0)" onclick="openStrategyFactorsModal()" style="color:#38bdf8; text-decoration:none; font-size:10.5px; font-weight:600; display:flex; align-items:center; gap:4px;">
+                        <span>View All Factors &amp; Weights</span> &rarr;
+                    </a>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; color:#94a3b8; line-height:1.4;">
+                    <div><strong style="color:#cbd5e1;">Strike Selection:</strong> <span id="bt-intel-strike" style="color:#00e5ff; font-weight:600;">OTM Sweet Spot (₹15–₹55)</span></div>
+                    <div><strong style="color:#cbd5e1;">Indicators &amp; Signals:</strong> <span id="bt-intel-indicators">Net GEX, 40-bar DSP Slope, 9-EMA, VWAP</span></div>
+                    <div><strong style="color:#cbd5e1;">Confluence &amp; Gate:</strong> <span id="bt-intel-confluence">Score &ge; 50 | Gatekeeper: ON</span></div>
+                    <div><strong style="color:#cbd5e1;">Exit Architecture:</strong> <span id="bt-intel-exit">Mode: BOTH | T1: +50% (Book 50%) | SL: -30% &rarr; Breakeven</span></div>
+                </div>
+            </div>
+
+            <!-- Backtest Status Message -->
+            <div id="bt-status-msg" class="bt-status-bar">
+                Ready for historical simulation across Bhavcopy data.
+            </div>
+
+            <!-- Strategy Confluence & Factors Guide Modal -->
+            <div id="bt-factors-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.78); backdrop-filter:blur(5px); z-index:99999; justify-content:center; align-items:center; padding:20px;">
+                <div style="background:#0f1219; border:1px solid #232733; border-radius:8px; max-width:880px; width:100%; max-height:85vh; display:flex; flex-direction:column; box-shadow:0 25px 50px rgba(0,0,0,0.85);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:14px 20px; border-bottom:1px solid #1f2535; background:#151822; border-radius:8px 8px 0 0;">
+                        <div>
+                            <h3 style="margin:0; font-size:15px; color:#f8fafc; font-weight:700; display:flex; align-items:center; gap:8px;">
+                                <span>🔍 Quantitative Strategy Confluence &amp; Factor Guide</span>
+                            </h3>
+                            <p style="margin:3px 0 0 0; font-size:11px; color:#64748b;">Complete breakdown of indicators, mathematical models, weights, entry triggers and gatekeeper criteria</p>
+                        </div>
+                        <button onclick="closeStrategyFactorsModal()" style="background:transparent; border:none; color:#94a3b8; font-size:22px; line-height:1; cursor:pointer; padding:4px 8px; border-radius:4px;">&times;</button>
+                    </div>
+                    <div id="bt-factors-modal-body" style="padding:18px 20px; overflow-y:auto; flex:1; font-size:11.5px; line-height:1.5;">
+                        <div style="text-align:center; padding:30px; color:#64748b;">Loading strategy factor catalog...</div>
                     </div>
                 </div>
             </div>
-            <div class="sb-chain-wrapper">
-                <table class="sb-chain-table">
-                    <thead>
-                        <tr>
-                            <th>Call OI</th>
-                            <th>Call Δ</th>
-                            <th>Call LTP</th>
-                            <th class="sb-strike-col">Strike</th>
-                            <th>Put LTP</th>
-                            <th>Put Δ</th>
-                            <th>Put OI</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sb-chain-body">
-                        <tr><td colspan="7" style="padding: 24px 0; color:#868993;">Loading chain data...</td></tr>
-                    </tbody>
-                </table>
+
+            <!-- Common KPI Metric Cards Grid (Active for both Strategies & GEX Forecaster) -->
+            <div class="bt-summary-grid">
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-1">Initial Capital</div>
+                    <div class="sb-stat-kpi-val" id="bt-metric-init-cap">₹1,00,000</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-2">Final Equity</div>
+                    <div class="sb-stat-kpi-val text-green" id="bt-metric-final-cap">₹1,00,000</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-3">Compounded ROI %</div>
+                    <div class="sb-stat-kpi-val text-green" id="bt-metric-roi-pct">0.0%</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-4">Peak Capital</div>
+                    <div class="sb-stat-kpi-val" id="bt-metric-peak-cap">₹1,00,000</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-5">Max Drawdown</div>
+                    <div class="sb-stat-kpi-val text-red" id="bt-metric-max-dd">₹0</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-6">Win Rate / PF</div>
+                    <div class="sb-stat-kpi-val" id="bt-metric-win-rate">0.0% (PF 0.0)</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-7">Lots Used Range</div>
+                    <div class="sb-stat-kpi-val font-mono" id="bt-metric-lots-range">1 - 1 Lots</div>
+                </div>
+                <div class="sb-stat-tile">
+                    <div class="sb-stat-kpi-label" id="bt-lbl-tile-8">Total Trades</div>
+                    <div class="sb-stat-kpi-val" id="bt-metric-trades">0</div>
+                </div>
+            </div>
+
+            <!-- Strategy Execution View (Equity Curve + Trade Log) -->
+            <div id="bt-strategy-panels">
+                <!-- Equity Curve Plotly Chart -->
+                <div class="sb-hero-chart-card">
+                    <div class="sb-card-header">
+                        <span class="sb-section-title">PORTFOLIO CUMULATIVE EQUITY CURVE</span>
+                        <span id="bt-target-hits-sub" class="sb-stat-hits-sub">0 Target / 0 SL / 0 Expiry</span>
+                    </div>
+                    <div id="bt-equity-chart" style="width:100%; height:340px;"></div>
+                </div>
+
+                <!-- Granular Historical Trade Table -->
+                <div class="sb-basket-card">
+                    <div class="sb-card-header">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span class="sb-section-title">GRANULAR HISTORICAL TRADE LOG</span>
+                            <span style="font-size:10px; color:#00e5ff; background:rgba(0,229,255,0.1); padding:2px 8px; border-radius:4px; border:1px solid rgba(0,229,255,0.25); font-weight:600;">NSE Bhavcopy Calibrated (±5% Strikes • 246 Days)</span>
+                        </div>
+                        <input type="text" id="bt-table-search" placeholder="Search trade log..." onkeyup="filterTradeTable()" class="sb-input-search">
+                    </div>
+                    <div style="max-height:440px; overflow-y:auto;">
+                        <table class="sb-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>Entry Date</th>
+                                    <th>Strike &amp; Bhavcopy Contract</th>
+                                    <th>Lots</th>
+                                    <th>Action</th>
+                                    <th>Entry Price</th>
+                                    <th>Exit Date</th>
+                                    <th>Exit Price</th>
+                                    <th>Exit Reason</th>
+                                    <th>Capital Deployed</th>
+                                    <th>Trade P&L</th>
+                                    <th>Ending Equity</th>
+                                    <th>ROI %</th>
+                                    <th>Hold</th>
+                                </tr>
+                            </thead>
+                            <tbody id="bt-trades-table-body">
+                                <tr><td colspan="14" class="sb-empty-cell">Click "Run Backtest" to simulate historical trades.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- GEX Move Forecaster View (Scatter Chart + Daily Move Classification Log) -->
+            <div id="bt-gex-panels" style="display:none;">
+                <div class="sb-hero-chart-card">
+                    <div class="sb-card-header">
+                        <span class="sb-section-title">NET GEX VS NEXT-DAY REALIZED SPOT RANGE (PTS)</span>
+                        <span id="bt-gex-corr-sub" class="sb-stat-hits-sub">Correlation: --</span>
+                    </div>
+                    <div id="bt-gex-chart" style="width:100%; height:360px;"></div>
+                </div>
+
+                <div class="sb-basket-card">
+                    <div class="sb-card-header">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span class="sb-section-title">DAILY GEX EXPECTED MOVE &amp; VOLATILITY CLASSIFICATION LOG</span>
+                            <span style="font-size:10px; color:#00e5ff; background:rgba(0,229,255,0.1); padding:2px 8px; border-radius:4px; border:1px solid rgba(0,229,255,0.25); font-weight:600;">3-Tier Move Forecaster</span>
+                        </div>
+                        <input type="text" id="bt-gex-search" placeholder="Search date or tier..." onkeyup="filterGexTable()" class="sb-input-search">
+                    </div>
+                    <div style="max-height:440px; overflow-y:auto;">
+                        <table class="sb-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Spot Close</th>
+                                    <th>Net GEX (₹ Cr)</th>
+                                    <th>Predicted Move Tier</th>
+                                    <th>Predicted Range</th>
+                                    <th>Actual Next-Day Range</th>
+                                    <th>Realized Tier</th>
+                                    <th>Outcome</th>
+                                </tr>
+                            </thead>
+                            <tbody id="bt-gex-table-body">
+                                <tr><td colspan="8" class="sb-empty-cell">Click "Run Backtest" to simulate GEX expected moves.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
 </div>
 
-<!-- Orderbook Modal -->
+<!-- Orderbook / History Modal -->
 <div id="sb-orderbook-modal" class="sb-modal-overlay">
     <div class="sb-modal-box">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-            <h3 style="font-size:14px; font-weight:800; color:#fff; margin:0;">Exited Paper Positions Directory</h3>
-            <button onclick="StrategyBuilder.closeOrderbook()" style="background:transparent; border:none; color:#868993; font-size:18px; cursor:pointer;">✕</button>
+        <div class="sb-modal-header">
+            <h3 class="sb-modal-title">Exited Paper Positions Directory</h3>
+            <button onclick="StrategyBuilder.closeOrderbook()" class="sb-modal-close-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
         </div>
         <table class="sb-table">
             <thead>
@@ -2625,6 +3011,10 @@ class VolatilityAnalyzer:
         html_path = os.path.join(dashboard_dir, 'unified_dashboard.html')
         near_exp = self._near_expiry
         far_exp = self._far_expiry
+
+        # Serialize all file writes to prevent corruption on Windows (os.replace
+        # fails if target is open; the lock ensures only one write at a time).
+        _dashboard_write_lock = threading.Lock()
 
         print(f"\n  ╔══════════════════════════════════════════════════╗")
         print(f"  ║  UNIFIED VOLATILITY DASHBOARD                    ║")
@@ -2690,27 +3080,52 @@ class VolatilityAnalyzer:
                         import urllib.request
                         url = f"http://127.0.0.1:8082{self.path}"
                         req = urllib.request.Request(url)
-                        with urllib.request.urlopen(req, timeout=3) as resp:
+                        with urllib.request.urlopen(req, timeout=120) as resp:
                             data = resp.read()
                             self.send_response(resp.status)
-                            self.send_header('Content-type', 'application/json')
+                            self.send_header('Content-type', resp.headers.get('Content-Type', 'application/json'))
                             self.send_header('Access-Control-Allow-Origin', '*')
                             self.end_headers()
                             self.wfile.write(data)
                             return
                     except Exception as e:
                         self.send_response(502)
+                        self.send_header('Content-type', 'application/json')
+                        self.send_header('Access-Control-Allow-Origin', '*')
                         self.end_headers()
-                        self.wfile.write(str(e).encode())
+                        self.wfile.write(json.dumps({'ok': False, 'error': f"Proxy GET error: {e}"}).encode())
                         return
                 return super().do_GET()
 
             def do_POST(self):
-                if self.path == '/bt_run':
+                import json
+                if self.path.startswith('/api/'):
+                    try:
+                        content_len = int(self.headers.get('Content-Length', 0))
+                        post_body = self.rfile.read(content_len) if content_len > 0 else b''
+                        import urllib.request
+                        url = f"http://127.0.0.1:8082{self.path}"
+                        headers = {'Content-Type': self.headers.get('Content-Type', 'application/json')}
+                        req = urllib.request.Request(url, data=post_body, headers=headers, method='POST')
+                        with urllib.request.urlopen(req, timeout=120) as resp:
+                            data = resp.read()
+                            self.send_response(resp.status)
+                            self.send_header('Content-type', resp.headers.get('Content-Type', 'application/json'))
+                            self.send_header('Access-Control-Allow-Origin', '*')
+                            self.end_headers()
+                            self.wfile.write(data)
+                            return
+                    except Exception as e:
+                        self.send_response(502)
+                        self.send_header('Content-type', 'application/json')
+                        self.send_header('Access-Control-Allow-Origin', '*')
+                        self.end_headers()
+                        self.wfile.write(json.dumps({'ok': False, 'error': f"Proxy POST error: {e}"}).encode())
+                        return
+                elif self.path == '/bt_run':
                     content_len = int(self.headers.get('Content-Length', 0))
                     post_body = self.rfile.read(content_len)
                     try:
-                        import json
                         data = json.loads(post_body)
                         _launch_backtest(data.get('type'), data.get('days', 365), data.get('sl', 2.0))
                         self.send_response(200)
@@ -2840,8 +3255,37 @@ class VolatilityAnalyzer:
                             'day_high': day_high,
                             'day_low': day_low
                         }
-            except:
+            except Exception:
                 pass
+
+            if not intra_closes:
+                try:
+                    import sqlite3
+                    today_str = datetime.now().strftime("%Y-%m-%d")
+                    db_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "intraday_chain.db")
+                    if os.path.exists(db_p):
+                        conn = sqlite3.connect(db_p)
+                        cur = conn.cursor()
+                        cur.execute("SELECT price FROM option_ticks WHERE strike = -1.0 AND timestamp_str LIKE ? ORDER BY timestamp_str ASC", (f"{today_str}%",))
+                        rows = cur.fetchall()
+                        conn.close()
+                        if rows:
+                            intra_closes = [float(row[0]) for row in rows]
+                            day_high = max(intra_closes)
+                            day_low = min(intra_closes)
+                            vwap = float(np.mean(intra_closes))
+                            ema = pd.Series(intra_closes).ewm(span=9, adjust=False).mean().iloc[-1] if len(intra_closes) >= 9 else vwap
+                            spot_now = intra_closes[-1]
+                            status = "LONG" if spot_now > vwap and spot_now > ema else "SHORT" if spot_now < vwap and spot_now < ema else "NEUTRAL"
+                            momentum_data = {
+                                'vwap': round(vwap, 2),
+                                'ema': round(ema, 2),
+                                'status': status,
+                                'day_high': day_high,
+                                'day_low': day_low
+                            }
+                except Exception:
+                    pass
 
         def _compute_vol_intelligence(spot, momentum_data):
             """Compute vol cone / regime / VRP data across multiple timeframes. Returns dict."""
@@ -3446,15 +3890,19 @@ class VolatilityAnalyzer:
                             ctx['net_gex'] = gex_data.get('net_gex', 0)
                             ctx['net_vanna'] = gex_data.get('net_vanna', 0)
                             ctx['net_charm'] = gex_data.get('net_charm', 0)
+                            ctx['local_net_gex'] = gex_data.get('local_net_gex', 0)
                         if 'vol_intel' in locals() and vol_intel:
                             ctx['vrp'] = vol_intel.get('vrp', 0) if 'vrp' in vol_intel else (vol_intel.get('iv', 0) - vol_intel.get('current_hv', 0))
                         if 'momentum_data' in locals() and momentum_data:
                             ctx['momentum_status'] = momentum_data.get('status', 'NEUTRAL')
+                        if 'intra_closes' in locals() and intra_closes:
+                            ctx['price_series'] = intra_closes
                             
                         self.memory.update_context(ctx)
 
                     # ── MASTER SIGNAL VERDICT ──
-                    verdict_data = self.master_engine.evaluate(self.memory)
+                    _p_series = intra_closes if ('intra_closes' in locals() and intra_closes) else None
+                    verdict_data = self.master_engine.evaluate(self.memory, price_series=_p_series)
 
                     # ── BUYER SETUP ──
                     gex_accel = 0.0 # Will compute if needed, or default
@@ -3773,7 +4221,7 @@ class VolatilityAnalyzer:
                         <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
                                 <div style="color:{ACCENT}; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase;">
-                                    📈 1-YEAR HISTORICAL VOLATILITY & ESTIMATOR CONE
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:6px;"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>1-YEAR HISTORICAL VOLATILITY &amp; ESTIMATOR CONE
                                 </div>
                                 <div style="font-size:11px; color:{MUTED};">
                                     Historical Percentile: <strong style="color:{YELLOW}; font-family:var(--font-mono);">{v['hv_percentile']:.0f}%</strong> · Half-Life: <strong style="color:{WHITE}; font-family:var(--font-mono);">{v['half_life']:.0f}d</strong>
@@ -3803,6 +4251,14 @@ class VolatilityAnalyzer:
 
                     # ── TAB 3: OPTION CHAIN ANALYSER (renamed + redesigned) ──
                     chain_tab_html = '<div class="card"><p style="color:#888;">Loading option chain data...</p></div>'
+                    _gate_badge_text = "GATE: INITIALIZING"
+                    _gate_color = "#94a3b8"
+                    _gate_allowed = False
+                    _gate_regime = ""
+                    _gate_reason = ""
+                    _dsp_cycle_txt = "CYCLE 20b"
+                    _dsp_color = "#00e5ff"
+                    _dsp_badge_txt = "DSP: CYCLE 20"
                     if seller:
                         s = seller
                         safe_ce = s.get('sell_ce_above', spot + s['em'])
@@ -3811,6 +4267,9 @@ class VolatilityAnalyzer:
                         put_wall_1  = s.get('put_wall',  0)
                         call_wall_2 = s.get('call_wall_2', 0)
                         put_wall_2  = s.get('put_wall_2',  0)
+                        put_wall_status = s.get('put_wall_status', 'INTACT')
+                        call_wall_status = s.get('call_wall_status', 'INTACT')
+                        breached_put_wall = s.get('breached_put_wall', 0)
                         max_pain_val = s.get('max_pain', 0)
                         pcr_color = GREEN if s['pcr'] > 1.2 else RED if s['pcr'] < 0.8 else YELLOW
                         pcr_label = 'Bullish (Put Writing)' if s['pcr'] > 1.2 else 'Bearish (Call Writing)' if s['pcr'] < 0.8 else 'Neutral'
@@ -3820,6 +4279,9 @@ class VolatilityAnalyzer:
                         gex_analysis_html = ''
                         _net_gex_lots = 0.0
                         _net_gex_crores = 0.0
+                        _local_gex_crores = 0.0
+                        _local_is_long = True
+                        _is_gex_divergent = False
                         _pin_txt = "PINNING ↔ (Mean-Reverting)"
                         _regime_badge_col = GREEN
                         _flip_strike = 0
@@ -3829,6 +4291,10 @@ class VolatilityAnalyzer:
                         _hedge_act_txt = 'N/A'
                         _dist_call = abs(spot - float(call_wall_1)) if call_wall_1 else 0
                         _dist_put = abs(spot - float(put_wall_1)) if put_wall_1 else 0
+                        _cw_gex_hint = 'Supply Ceiling'
+                        _atm_gex_hint = 'Max Concentration'
+                        _pw_gex_hint = 'Demand Floor'
+                        _flip_hint = 'Zero Gamma Threshold'
 
                         if not df_chain.empty:
                             try:
@@ -3846,7 +4312,96 @@ class VolatilityAnalyzer:
                                 self._last_net_gex = _net_gex
                                 self._last_dte = max(_T_gex * 365.0, 0.0)
                                 _net_gex_crores = _net_gex / 1e7
+                                _local_net_gex = float(gex_res.get('local_net_gex', _net_gex))
+                                _local_gex_crores = _local_net_gex / 1e7
+                                _local_is_long = (_local_net_gex >= 0)
+                                _is_long_gamma = (_net_gex >= 0)
+                                _is_gex_divergent = (_is_long_gamma != _local_is_long)
                                 _flip_strike = round(float(gex_res.get('zero_gamma_level', 0.0)))
+
+                                # ── Microstructure Execution Gatekeeper Evaluation ──
+                                _gate_badge_text = "GATE: INITIALIZING"
+                                _gate_color = "#94a3b8"
+                                _gate_allowed = False
+                                _gate_regime = ""
+                                _gate_reason = ""
+                                _ugex = {}
+                                try:
+                                    from GEXEngine import GEXEngine as UnifiedGEXEngine
+                                    from ShiftEvaluator import evaluate_execution_gate
+                                    _ugex = UnifiedGEXEngine.compute_gex(df=_df_chain_input, spot=spot, T=_T_gex, lot_size=_lot)
+                                    _ugex['call_wall'] = float(call_wall_1 or gex_res.get('call_wall', 0.0))
+                                    _ugex['put_wall'] = float(put_wall_1 or gex_res.get('put_wall', 0.0))
+                                    _gate_res = evaluate_execution_gate(spot, _ugex)
+                                    _gate_allowed = _gate_res.allow_trade
+                                    _gate_regime = _gate_res.regime
+                                    _gate_reason = _gate_res.reason
+                                    _u_sflip = float(_ugex.get('s_flip', 0.0) or 0.0)
+                                    if _u_sflip > 0:
+                                        _flip_strike = round(_u_sflip)
+
+                                    if _gate_allowed:
+                                        if _gate_regime == "Short Gamma Expansion":
+                                            _gate_badge_text = "🟢 GATE: OPEN (Short Gamma Convexity)"
+                                            _gate_color = "#00e676"
+                                        elif _gate_regime == "Volatility Reset":
+                                            _gate_badge_text = "🟢 GATE: OPEN (Vol Reset / Delta Grind)"
+                                            _gate_color = "#00e5ff"
+                                        elif _gate_regime == "Local Gamma Vacuum":
+                                            _gate_badge_text = "🟢 GATE: OPEN (Local Gamma Vacuum)"
+                                            _gate_color = "#00e676"
+                                        elif _gate_regime == "Call Wall Gamma Squeeze":
+                                            _gate_badge_text = "🟢 GATE: OPEN (Call Wall Squeeze Breakout)"
+                                            _gate_color = "#00e676"
+                                        elif _gate_regime == "Put Wall Gamma Cascade":
+                                            _gate_badge_text = "🟢 GATE: OPEN (Put Wall Cascade Breakdown)"
+                                            _gate_color = "#ff3366"
+                                        else:
+                                            _gate_badge_text = f"🟢 GATE: OPEN ({_gate_regime})"
+                                            _gate_color = "#00e676"
+
+                                        # Generate actionable Option Buyer setup
+                                        if not df_chain.empty:
+                                            buyer_setup = self.buyer_engine.generate_trade_setup(
+                                                confluence_verdict=verdict_data,
+                                                spot=spot,
+                                                vwap=float(momentum_vwap) if momentum_vwap else spot,
+                                                df_chain=df_chain,
+                                                gex_acceleration=gex_accel,
+                                                intraday_regime=_gate_regime,
+                                                gate_result=_gate_res
+                                            )
+                                            if buyer_setup and buyer_setup.get('trade_allowed'):
+                                                now_ts = time.time()
+                                                setup_key = f"{buyer_setup.get('action')}:{buyer_setup.get('dte')}"
+                                                if setup_key != getattr(self, '_last_buyer_setup_key', '') or (now_ts - getattr(self, '_last_buyer_setup_ts', 0.0) > 600):
+                                                    from AlertDispatcher import fire as _ad_fire
+                                                    _ad_fire("OptionBuyerRadar", "CRITICAL",
+                                                             f"⚡ OPTION BUYER RADAR: {buyer_setup.get('action')}",
+                                                             f"Entry: ₹{buyer_setup.get('entry_limit')} | Target: ₹{buyer_setup.get('t1_premium')} | SL: ₹{buyer_setup.get('sl_premium')} | Regime: {_gate_regime} | DTE: {buyer_setup.get('dte'):.1f}",
+                                                             data=buyer_setup)
+                                                    self._last_buyer_setup_key = setup_key
+                                                    self._last_buyer_setup_ts = now_ts
+
+                                                rocket_info = buyer_setup.get('otm_rocket')
+                                                if rocket_info and rocket_info.get('strike'):
+                                                    rocket_key = f"ROCKET:{rocket_info.get('strike')}:{rocket_info.get('type')}"
+                                                    if rocket_key != getattr(self, '_last_rocket_setup_key', '') or (now_ts - getattr(self, '_last_rocket_setup_ts', 0.0) > 600):
+                                                        from AlertDispatcher import fire as _ad_fire
+                                                        _ad_fire("ConvexityRocket", "CRITICAL",
+                                                                 f"🚀 CONVEXITY ROCKET: {rocket_info.get('action')}",
+                                                                 f"Sweet Spot Entry: ₹{rocket_info.get('entry_limit')} | Target 1 (+50%): ₹{rocket_info.get('target_1')} | Target 2 (+130%): ₹{rocket_info.get('target_2')} | SL (-30%): ₹{rocket_info.get('stop_loss')}",
+                                                                 data=rocket_info)
+                                                        self._last_rocket_setup_key = rocket_key
+                                                        self._last_rocket_setup_ts = now_ts
+                                    elif _gate_regime == "Buffer Zone":
+                                        _gate_badge_text = "🟡 GATE: LOCKED (S_flip Buffer Zone ±0.3%)"
+                                        _gate_color = "#ffd54f"
+                                    else:
+                                        _gate_badge_text = "🔴 GATE: BLOCKED (Positive GEX Pinning)"
+                                        _gate_color = "#ff3366"
+                                except Exception as _gate_err:
+                                    _gate_badge_text = f"GATE: {_gate_err}"
 
                                 # Sync walls with GexEngine
                                 _cw_res = gex_res.get('call_wall', 0.0)
@@ -3855,11 +4410,29 @@ class VolatilityAnalyzer:
                                 if _pw_res: put_wall_1 = _pw_res
                                 _dist_call = abs(spot - float(call_wall_1)) if call_wall_1 else 0
                                 _dist_put = abs(spot - float(put_wall_1)) if put_wall_1 else 0
+                                if _flip_strike:
+                                    _dist_flip = spot - float(_flip_strike)
+                                    _flip_dist_txt = f"{abs(_dist_flip):.0f} pts {'above' if _dist_flip >= 0 else 'below'}"
+                                    _flip_dist_c = GREEN if _dist_flip >= 0 else RED
 
-                                _is_long_gamma = (_net_gex >= 0)
-                                _pin_txt = "PINNING ↔ (Mean-Reverting)" if _is_long_gamma else "ACCELERATING ↕ (Breakout Risk)"
-                                _regime_badge_col = GREEN if _is_long_gamma else RED
-                                _hedge_action = f"Dealers Long GEX (+₹{abs(_net_gex_crores):.1f} Cr) — Dampens Volatility" if _net_gex >= 0 else f"Dealers Short GEX (-₹{abs(_net_gex_crores):.1f} Cr) — Accelerates Breakouts"
+                                if _is_gex_divergent and not _local_is_long:
+                                    _pin_txt = "LOCAL SHORT GAMMA ↕ (Cascade Risk)"
+                                    _regime_badge_col = YELLOW
+                                elif _is_gex_divergent and _local_is_long:
+                                    _pin_txt = "LOCAL PINNING ↔ (Macro Trend)"
+                                    _regime_badge_col = YELLOW
+                                elif _local_is_long:
+                                    _pin_txt = "PINNING ↔ (Mean-Reverting)"
+                                    _regime_badge_col = GREEN
+                                else:
+                                    _pin_txt = "ACCELERATING ↕ (Breakout Risk)"
+                                    _regime_badge_col = RED
+
+                                _hedge_act_txt = f"{'+' if _local_gex_crores >= 0 else ''}{_local_gex_crores:.1f} Cr"
+                                if _is_gex_divergent:
+                                    _hedge_action = f"Local GEX {f'+₹{_local_gex_crores:.1f}' if _local_gex_crores>=0 else f'-₹{abs(_local_gex_crores):.1f}'} Cr (DIVERGENT vs Chain {f'+₹{_net_gex_crores:.1f}' if _net_gex_crores>=0 else f'-₹{abs(_net_gex_crores):.1f}'} Cr) — {'Dampens Volatility Locally' if _local_is_long else 'Accelerates Local Dips'}"
+                                else:
+                                    _hedge_action = f"Dealers Long GEX (+₹{abs(_net_gex_crores):.1f} Cr) — Dampens Volatility" if _net_gex >= 0 else f"Dealers Short GEX (-₹{abs(_net_gex_crores):.1f} Cr) — Accelerates Breakouts"
 
                                 # Strike distribution within ±550 band in ₹ Crores
                                 prof_dict = gex_res.get('profile', {})
@@ -3873,6 +4446,12 @@ class VolatilityAnalyzer:
                                 _gex_cr_list = [float(prof_dict[s]) / 1e7 for s in strike_keys]
                                 _gex_colors = [GREEN if g >= 0 else RED for g in _gex_cr_list]
 
+                                _vanna_prof = _ugex.get('vanna_profile', {}) if isinstance(_ugex, dict) else {}
+                                _charm_prof = _ugex.get('charm_profile', {}) if isinstance(_ugex, dict) else {}
+                                _vanna_cr_list = [float(_vanna_prof.get(s, 0.0)) / 1e7 for s in strike_keys]
+                                _charm_cr_list = [float(_charm_prof.get(s, 0.0)) / 1e7 for s in strike_keys]
+                                _custom_gex_data = [[v, c] for v, c in zip(_vanna_cr_list, _charm_cr_list)]
+
                                 _s_min = min(_strikes_list) if _strikes_list else spot - 500
                                 _s_max = max(_strikes_list) if _strikes_list else spot + 500
 
@@ -3881,10 +4460,11 @@ class VolatilityAnalyzer:
                                     y=_strikes_list,
                                     orientation='h',
                                     marker=dict(color=_gex_colors, line=dict(width=1, color='rgba(255,255,255,0.15)')),
+                                    customdata=_custom_gex_data,
                                     text=[f"{'+' if g>=0 else ''}{g:.1f} Cr" for g in _gex_cr_list],
                                     textposition='outside',
                                     textfont=dict(color=WHITE, size=10),
-                                    hovertemplate='<b>Strike: %{y}</b><br>Net GEX: %{x:+.2f} Cr<extra></extra>',
+                                    hovertemplate='<b>Strike: %{y}</b><br>Net GEX: %{x:+.2f} Cr<br>Net Vanna: %{customdata[0]:+.2f} Cr<br>Net Charm: %{customdata[1]:+.2f} Cr<extra></extra>',
                                 ))
 
                                 # 1. Pinning Corridor Shaded Area (Put Wall 1 to Call Wall 1)
@@ -3910,7 +4490,7 @@ class VolatilityAnalyzer:
                                 if call_wall_1 and (_s_min <= call_wall_1 <= _s_max):
                                     fig_gex.add_hline(
                                         y=float(call_wall_1), line_dash='dot', line_color='#ff3366', line_width=1.8,
-                                        annotation_text=f"🔴 CALL WALL ①: {call_wall_1}",
+                                        annotation_text=f"CALL WALL ①: {call_wall_1}",
                                         annotation_position="top right",
                                         annotation_font=dict(color='#ff3366', size=10, family='Inter, sans-serif'),
                                         annotation_bgcolor='rgba(13,17,38,0.9)'
@@ -3918,7 +4498,7 @@ class VolatilityAnalyzer:
                                 if put_wall_1 and (_s_min <= put_wall_1 <= _s_max):
                                     fig_gex.add_hline(
                                         y=float(put_wall_1), line_dash='dot', line_color='#00e676', line_width=1.8,
-                                        annotation_text=f"🟢 PUT WALL ①: {put_wall_1}",
+                                        annotation_text=f"PUT WALL ①: {put_wall_1}",
                                         annotation_position="bottom right",
                                         annotation_font=dict(color='#00e676', size=10, family='Inter, sans-serif'),
                                         annotation_bgcolor='rgba(13,17,38,0.9)'
@@ -3942,7 +4522,7 @@ class VolatilityAnalyzer:
                                 if _flip_strike and (_s_min <= _flip_strike <= _s_max):
                                     fig_gex.add_hline(
                                         y=float(_flip_strike), line_dash='dashdot', line_color='#ffea00', line_width=1.5,
-                                        annotation_text=f"⚡ ZERO-GAMMA FLIP: {_flip_strike}",
+                                        annotation_text=f"ZERO-GAMMA FLIP: {_flip_strike}",
                                         annotation_position="top left",
                                         annotation_font=dict(color='#ffea00', size=10, family='Inter, sans-serif'),
                                         annotation_bgcolor='rgba(13,17,38,0.9)'
@@ -3989,7 +4569,196 @@ class VolatilityAnalyzer:
                                 _cw_gex_hint = f"Dealers short calls (sell rallies) · Squeeze trigger > {call_wall_1+25:.0f}"
                                 _atm_gex_hint = f"Max gamma concentration · Magnet attraction toward Max Pain ({max_pain_val})"
                                 _pw_gex_hint = f"Dealers long puts (buy dips) · Waterfall breakdown < {put_wall_1-25:.0f}"
-                                _flip_hint = f"Inflection threshold: Spot {'ABOVE' if spot > (_flip_strike or 0) else 'BELOW'} flip ({_flip_strike}) · {'Stabilizing' if _is_long_gamma else 'Breakout Acceleration'}"
+                                _flip_hint = f"Zero gamma threshold · {'Pinning regime above' if _is_long_gamma else 'Momentum acceleration below'}" if _flip_strike else "Neutral gamma threshold"
+                                _buyer_card_html = ""
+                                if 'buyer_setup' in locals() and buyer_setup and buyer_setup.get('trade_allowed'):
+                                    _b_act = buyer_setup.get('action', '')
+                                    _b_ent = buyer_setup.get('entry_limit', 0.0)
+                                    _b_t1 = buyer_setup.get('t1_premium', 0.0)
+                                    _b_t2 = buyer_setup.get('t2_premium', round(_b_ent * 1.70, 1))
+                                    _b_sl = buyer_setup.get('sl_premium', 0.0)
+                                    _b_reg = buyer_setup.get('regime', '')
+                                    _b_dte = buyer_setup.get('dte', 0.0)
+                                    _b_time = buyer_setup.get('timing', '')
+                                    _b_col = "#00e676" if "CE" in _b_act else "#ff3366"
+                                    _b_strat_id = buyer_setup.get('strategy_id', 'INTRADAY_MOMENTUM_DSP')
+                                    _b_strat_name = buyer_setup.get('strategy_name', 'Intraday Momentum DSP')
+                                    _b_rocket = buyer_setup.get('otm_rocket')
+                                    _b_ctx = buyer_setup.get('trigger_context', {})
+
+                                    import json
+                                    _setup_payload = {
+                                        'action': _b_act,
+                                        'strategy_id': _b_strat_id,
+                                        'strategy_name': _b_strat_name,
+                                        'strike': float(buyer_setup.get('strike', 0)),
+                                        'option_type': buyer_setup.get('option_type', 'CE'),
+                                        'dte': float(_b_dte),
+                                        'entry_limit': float(_b_ent),
+                                        't1_premium': float(_b_t1),
+                                        't2_premium': float(_b_t2),
+                                        'sl_premium': float(_b_sl),
+                                        'timing': _b_time,
+                                        'regime': _b_reg,
+                                        'otm_rocket': _b_rocket,
+                                        'trigger_context': _b_ctx
+                                    }
+                                    _setup_json_js = json.dumps(_setup_payload)
+
+                                    _dsp_slope_val = float(_b_ctx.get('dsp_slope', 0.0) or 0.0)
+                                    _cog_cross_val = "✓" if _b_ctx.get('cog_cross') else "✗"
+                                    _score_val = float(_b_ctx.get('verdict_score', 0.0) or 0.0)
+                                    _flip_dist_txt = f"{(spot - _flip_strike):+.0f} pt" if _flip_strike else "--"
+
+                                    # Rocket card formatting
+                                    if _b_rocket and _b_rocket.get('strike'):
+                                        _r_act = _b_rocket.get('action', '')
+                                        _r_ent = _b_rocket.get('entry_limit', 0.0)
+                                        _r_t1 = _b_rocket.get('target_1', 0.0)
+                                        _r_t2 = _b_rocket.get('target_2', 0.0)
+                                        _r_sl = _b_rocket.get('stop_loss', 0.0)
+                                        _r_score = _b_rocket.get('convexity_score', 0.0)
+                                        _b_rocket_strip = f'''
+                                        <div style="margin-top:8px;padding:8px 12px;background:rgba(255,213,79,0.08);border:1px dashed rgba(255,213,79,0.35);border-radius:6px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;flex-wrap:wrap;gap:8px;">
+                                            <div>
+                                                <span style="color:#ffd54f;font-weight:900;">🚀 CONVEXITY_MAXIMIZER: {_r_act}</span>
+                                                <span style="color:#fff;margin-left:8px;">Entry: <strong>₹{_r_ent:.1f}</strong> · T1: <strong style="color:#00e676;">₹{_r_t1:.1f}</strong> · T2: <strong style="color:#ffd54f;">₹{_r_t2:.1f}</strong> · SL: <strong style="color:#ff3366;">₹{_r_sl:.1f}</strong></span>
+                                            </div>
+                                            <button onclick="window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'rocket')" style="background:rgba(255,213,79,0.15);border:1px solid rgba(255,213,79,0.4);color:#ffd54f;padding:3px 10px;border-radius:4px;font-size:10.5px;font-weight:800;cursor:pointer;">Send Rocket Only &rarr;</button>
+                                        </div>'''
+
+                                        _popup_rocket_card = f'''
+                                        <div style="background:rgba(255,213,79,0.06);border:1px solid rgba(255,213,79,0.25);border-radius:8px;padding:10px;display:flex;flex-direction:column;justify-content:space-between;">
+                                            <div>
+                                                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                                    <span style="font-size:9.5px;font-weight:800;color:#ffd54f;text-transform:uppercase;letter-spacing:0.5px;">🚀 COMPANION ROCKET</span>
+                                                    <span style="font-size:9px;color:#94a3b8;background:rgba(255,255,255,0.06);padding:1px 5px;border-radius:3px;">Score: {_r_score:.2f}</span>
+                                                </div>
+                                                <div style="font-size:13.5px;font-weight:900;color:#ffd54f;margin-bottom:8px;">{_r_act}</div>
+                                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;">
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#8b949e;font-size:9px;">ENTRY</div>
+                                                        <div style="font-weight:800;color:#fff;">₹{_r_ent:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#ff3366;font-size:9px;">STOP</div>
+                                                        <div style="font-weight:800;color:#ff3366;">₹{_r_sl:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#00e676;font-size:9px;">TARGET 1</div>
+                                                        <div style="font-weight:800;color:#00e676;">₹{_r_t1:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#ffd54f;font-size:9px;">TARGET 2</div>
+                                                        <div style="font-weight:800;color:#ffd54f;">₹{_r_t2:.1f}</div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>'''
+                                        _has_rocket_btn = f'''<button onclick="window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'rocket')" style="background:rgba(255,213,79,0.12);border:1px solid rgba(255,213,79,0.35);color:#ffd54f;padding:8px 12px;border-radius:6px;font-size:11px;font-weight:800;cursor:pointer;transition:all 0.2s;">🚀 ROCKET ONLY</button>'''
+                                    else:
+                                        _b_rocket_strip = ""
+                                        _popup_rocket_card = f'''
+                                        <div style="background:rgba(255,255,255,0.02);border:1px dashed rgba(255,255,255,0.1);border-radius:8px;padding:12px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;">
+                                            <div style="font-size:10px;font-weight:700;color:#64748b;margin-bottom:4px;">🚀 COMPANION ROCKET</div>
+                                            <div style="font-size:10.5px;color:#94a3b8;line-height:1.4;">No OTM contract meets &gt;0.70 convexity threshold at current IV.</div>
+                                        </div>'''
+                                        _has_rocket_btn = f'''<button disabled style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);color:#64748b;padding:8px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:not-allowed;">🚀 NO ROCKET</button>'''
+
+                                    _buyer_card_html = f'''
+                                    <script>window.__LAST_BUYER_SETUP__ = {_setup_json_js};</script>
+                                    <div style="margin-top:10px;padding:12px 16px;background:rgba(15,19,30,0.85);backdrop-filter:blur(10px);border-radius:8px;border:1.5px solid {_b_col};box-shadow:0 0 20px {_b_col}22;">
+                                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                                            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                                                <span style="background:{_b_col}22;color:{_b_col};padding:4px 10px;border-radius:4px;font-weight:900;font-size:12px;border:1px solid {_b_col}66;letter-spacing:0.5px;">⚡ {_b_strat_id}: {_b_act}</span>
+                                                <span style="font-size:11.5px;color:#fff;">Entry: <strong>₹{_b_ent:.1f}</strong> · Target: <strong style="color:#00e676;">₹{_b_t1:.1f}</strong> · Rocket: <strong style="color:#ffd54f;">₹{_b_t2:.1f}</strong> · SL: <strong style="color:#ff3366;">₹{_b_sl:.1f}</strong></span>
+                                            </div>
+                                            <div style="display:flex;align-items:center;gap:10px;">
+                                                <span style="font-size:11px;color:#94a3b8;">Regime: <strong style="color:#fff;">{_b_reg}</strong> (Weekly {float(_b_dte):.1f} DTE)</span>
+                                                <button onclick="window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'primary')" style="background:{_b_col}22;border:1px solid {_b_col}66;color:{_b_col};padding:5px 12px;border-radius:5px;font-size:11px;font-weight:900;cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
+                                                    ⚡ SEND TO BUILDER
+                                                </button>
+                                            </div>
+                                        </div>
+                                        {_b_rocket_strip}
+                                    </div>
+
+                                    <!-- Floating Interactive Slide-in Minitab -->
+                                    <style>
+                                        @keyframes slideInMinitab {{
+                                            from {{ transform: translateX(120%) scale(0.95); opacity: 0; }}
+                                            to {{ transform: translateX(0) scale(1); opacity: 1; }}
+                                        }}
+                                        @keyframes minitabPulse {{
+                                            0%, 100% {{ transform: scale(1); opacity: 1; }}
+                                            50% {{ transform: scale(1.25); opacity: 0.5; }}
+                                        }}
+                                    </style>
+                                    <div id="fintel-buyer-minitab" style="position:fixed;bottom:24px;right:24px;z-index:99999;width:460px;max-width:calc(100vw - 32px);background:rgba(15,19,30,0.96);backdrop-filter:blur(20px);border:1.5px solid {_b_col};border-radius:12px;padding:16px;box-shadow:0 12px 40px rgba(0,0,0,0.9),0 0 28px {_b_col}33;font-family:var(--font-sans, sans-serif);animation:slideInMinitab 0.4s cubic-bezier(0.16, 1, 0.3, 1);">
+                                        <!-- Header -->
+                                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
+                                            <div style="display:flex;align-items:center;gap:8px;">
+                                                <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{_b_col};box-shadow:0 0 10px {_b_col};animation:minitabPulse 1.5s infinite;"></span>
+                                                <div>
+                                                    <div style="font-weight:900;font-size:13px;letter-spacing:0.5px;color:#fff;">⚡ {_b_strat_id}</div>
+                                                    <div style="font-size:10px;color:#94a3b8;">{_b_reg} · Weekly DTE: {float(_b_dte):.1f} · {_b_time}</div>
+                                                </div>
+                                            </div>
+                                            <button onclick="document.getElementById('fintel-buyer-minitab').style.display='none'" style="background:none;border:none;color:#94a3b8;font-size:20px;cursor:pointer;line-height:1;padding:2px 6px;">&times;</button>
+                                        </div>
+
+                                        <!-- Dual Strategy Side-by-Side Cards -->
+                                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+                                            <!-- Primary ATM Card -->
+                                            <div style="background:{_b_col}12;border:1px solid {_b_col}33;border-radius:8px;padding:10px;">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                                    <span style="font-size:9.5px;font-weight:800;color:{_b_col};text-transform:uppercase;letter-spacing:0.5px;">PRIMARY LEG</span>
+                                                    <span style="font-size:9px;color:#94a3b8;background:rgba(255,255,255,0.06);padding:1px 5px;border-radius:3px;">Δ: {abs(buyer_setup.get('delta_exposure', 0.5)):.2f}</span>
+                                                </div>
+                                                <div style="font-size:13.5px;font-weight:900;color:{_b_col};margin-bottom:8px;">{_b_act}</div>
+                                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;">
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#8b949e;font-size:9px;">ENTRY</div>
+                                                        <div style="font-weight:800;color:#fff;">₹{_b_ent:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#ff3366;font-size:9px;">STOP</div>
+                                                        <div style="font-weight:800;color:#ff3366;">₹{_b_sl:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#00e676;font-size:9px;">TARGET 1</div>
+                                                        <div style="font-weight:800;color:#00e676;">₹{_b_t1:.1f}</div>
+                                                    </div>
+                                                    <div style="background:rgba(0,0,0,0.3);padding:4px 6px;border-radius:4px;">
+                                                        <div style="color:#ffd54f;font-size:9px;">TARGET 2</div>
+                                                        <div style="font-weight:800;color:#ffd54f;">₹{_b_t2:.1f}</div>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <!-- Companion Rocket Card -->
+                                            {_popup_rocket_card}
+                                        </div>
+
+                                        <!-- Trigger Factors Single-Line Strip -->
+                                        <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:6px;padding:6px 10px;margin-bottom:10px;font-size:10.5px;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px;">
+                                            <span>⚡ <strong>FACTORS:</strong> Slope: <strong style="color:{_b_col};">{_dsp_slope_val:+.3f}</strong> · COG: <strong style="color:#00e676;">{_cog_cross_val}</strong> · Score: <strong>{_score_val:+.1f}</strong></span>
+                                            <span style="color:#94a3b8;">Gate: <strong style="color:#fff;">{_b_reg}</strong> · S_flip: <strong style="color:#ffd54f;">{_flip_dist_txt}</strong></span>
+                                        </div>
+
+                                        <!-- Exit Plan -->
+                                        <div style="background:rgba(0,229,255,0.05);border:1px solid rgba(0,229,255,0.2);border-radius:6px;padding:7px 10px;font-size:10.5px;color:#cbd5e1;line-height:1.4;margin-bottom:12px;">
+                                            <span style="color:#00e5ff;font-weight:800;">⚡ ACTIVE EXIT PLAN:</span> Cut on 2-Bar 9-EMA Momentum Reversal or trail to breakeven (+2%) after Target 1.
+                                        </div>
+
+                                        <!-- Send to Strategy Builder Buttons -->
+                                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                                            <button onclick="window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'both')" style="background:linear-gradient(135deg, {_b_col}dd, {_b_col});border:none;color:#000;padding:8px 12px;border-radius:6px;font-size:11px;font-weight:900;cursor:pointer;letter-spacing:0.5px;box-shadow:0 2px 10px {_b_col}44;transition:all 0.2s;">
+                                                ⚡ SEND TO BUILDER
+                                            </button>
+                                            {_has_rocket_btn}
+                                        </div>
+                                    </div>'''
 
                                 gex_analysis_html = f'''
                                 <div style="margin-top:12px;padding:14px 16px;background:rgba(15,15,25,0.75);border-radius:8px;border:1px solid rgba(0,229,255,0.2);">
@@ -4000,30 +4769,31 @@ class VolatilityAnalyzer:
                                             SPOT MOVEMENT TRAJECTORY &amp; REAL-TIME INTRADAY PROJECTION
                                         </div>
                                         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                            <span id="execution-gate-badge" style="font-size:10px;font-weight:800;color:{_gate_color};background:{_gate_color}18;padding:3px 10px;border-radius:4px;border:1px solid {_gate_color}44;">{_gate_badge_text}</span>
                                             <span id="spot-move-regime-badge" style="font-size:10px;font-weight:800;color:{_regime_badge_col};background:{_regime_badge_col}18;padding:3px 10px;border-radius:4px;border:1px solid {_regime_badge_col}44;">{_pin_txt}</span>
-                                            <span id="live-net-gex-badge" style="font-size:10px;font-weight:800;color:{GREEN if _net_gex_crores>=0 else RED};background:rgba(255,255,255,0.06);padding:3px 10px;border-radius:4px;border:1px solid {GREEN if _net_gex_crores>=0 else RED};">Net GEX: {f"{_net_gex_crores:+.1f} Cr"}</span>
+                                            <span id="live-net-gex-badge" style="font-size:10px;font-weight:800;color:{YELLOW if _is_gex_divergent else (GREEN if _local_is_long else RED)};background:rgba(255,255,255,0.06);padding:3px 10px;border-radius:4px;border:1px solid {YELLOW if _is_gex_divergent else (GREEN if _local_is_long else RED)};">{f"LOCAL GEX: {f'+' if _local_gex_crores>=0 else ''}{_local_gex_crores:.1f} Cr (Chain: {f'+' if _net_gex_crores>=0 else ''}{_net_gex_crores:.1f} Cr)" if _is_gex_divergent else f"Net GEX: {f'+' if _net_gex_crores>=0 else ''}{_net_gex_crores:.1f} Cr"}</span>
                                         </div>
                                     </div>
 
                                     <!-- 4 Landmark Boundary Metric Boxes -->
                                     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:8px;margin-bottom:12px;">
                                         <div class="metric-box" style="padding:8px 10px;border-left:2px solid #00e676;">
-                                            <div class="metric-label" style="color:#00e676;font-size:10px;font-weight:700;">🟢 PUT WALL ① (Demand Floor)</div>
+                                            <div class="metric-label" style="color:#00e676;font-size:10px;font-weight:700;"><span class="legend-dot dot-put"></span> PUT WALL ① (Demand Floor)</div>
                                             <div id="spot-move-put-wall" style="font-size:16px;font-weight:800;color:{WHITE};">{put_wall_1}</div>
                                             <div id="spot-move-put-dist" class="metric-sub" style="color:#00e676;font-size:10px;">-{_dist_put:.0f} pts · Cascade &lt; {put_wall_1-25:.0f}{_pw2_txt}</div>
                                         </div>
                                         <div class="metric-box" style="padding:8px 10px;border-left:2px solid #ff3366;">
-                                            <div class="metric-label" style="color:#ff3366;font-size:10px;font-weight:700;">🔴 CALL WALL ① (Supply Ceiling)</div>
+                                            <div class="metric-label" style="color:#ff3366;font-size:10px;font-weight:700;"><span class="legend-dot dot-call"></span> CALL WALL ① (Supply Ceiling)</div>
                                             <div id="spot-move-call-wall" style="font-size:16px;font-weight:800;color:{WHITE};">{call_wall_1}</div>
                                             <div id="spot-move-call-dist" class="metric-sub" style="color:#ff3366;font-size:10px;">+{_dist_call:.0f} pts · Squeeze &gt; {call_wall_1+25:.0f}{_cw2_txt}</div>
                                         </div>
                                         <div class="metric-box" style="padding:8px 10px;border-left:2px solid #ffd54f;">
-                                            <div class="metric-label" style="color:#ffd54f;font-size:10px;font-weight:700;">⚡ ZERO-GAMMA FLIP LEVEL</div>
+                                            <div class="metric-label" style="color:#ffd54f;font-size:10px;font-weight:700;"><span class="legend-dot dot-flip"></span> ZERO-GAMMA FLIP LEVEL</div>
                                             <div id="spot-move-flip-strike" style="font-size:16px;font-weight:800;color:{WHITE};">{_flip_strike or 'N/A'}</div>
                                             <div id="spot-move-flip-dist" class="metric-sub" style="color:{_flip_dist_c};font-size:10px;">{_flip_dist_txt} ({'Long Gamma Pinning' if _is_long_gamma else 'Short Gamma Breakout'})</div>
                                         </div>
                                         <div class="metric-box" style="padding:8px 10px;border-left:2px solid #00e5ff;">
-                                            <div class="metric-label" style="color:#00e5ff;font-size:10px;font-weight:700;">🎯 1-SIGMA EXPECTED MOVE</div>
+                                            <div class="metric-label" style="color:#00e5ff;font-size:10px;font-weight:700;"><span class="legend-dot dot-em"></span> 1-SIGMA EXPECTED MOVE</div>
                                             <div id="spot-move-expected-move" style="font-size:16px;font-weight:800;color:{WHITE};">±{_em_val:.0f} pts</div>
                                             <div id="spot-move-expected-range" class="metric-sub" style="color:#94a3b8;font-size:10px;">Range: {spot - _em_val:.0f} – {spot + _em_val:.0f} | Pain: {max_pain_val}</div>
                                         </div>
@@ -4034,7 +4804,7 @@ class VolatilityAnalyzer:
                                         <!-- Panel 1: Real-Time Intraday Projection -->
                                         <div style="padding:10px 12px;background:rgba(0,0,0,0.35);border-radius:6px;border:1px solid rgba(255,255,255,0.06);">
                                             <div style="font-size:11px;font-weight:800;color:#00e5ff;margin-bottom:6px;display:flex;justify-content:space-between;">
-                                                <span>⚡ INTRADAY PROJECTION ENGINE</span>
+                                                <span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>INTRADAY PROJECTION ENGINE</span>
                                                 <span id="proj-bias-badge" style="color:{GREEN if _is_long_gamma else RED};font-size:10px;">{'PIN / MEAN-REVERTING' if _is_long_gamma else 'DIRECTIONAL EXPANSION'}</span>
                                             </div>
                                             <div style="font-size:11px;color:#ccc;line-height:1.5;">
@@ -4048,7 +4818,7 @@ class VolatilityAnalyzer:
                                         <!-- Panel 2: What's Happening Across Strikes & What It Means -->
                                         <div style="padding:10px 12px;background:rgba(0,0,0,0.35);border-radius:6px;border:1px solid rgba(255,255,255,0.06);">
                                             <div style="font-size:11px;font-weight:800;color:#ffd54f;margin-bottom:6px;">
-                                                🔍 REAL-TIME STRIKE DYNAMICS &amp; MEANING
+                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>REAL-TIME STRIKE DYNAMICS &amp; MEANING
                                             </div>
                                             <div style="font-size:11px;color:#bbb;line-height:1.45;">
                                                 <div style="margin-bottom:4px;">
@@ -4072,6 +4842,7 @@ class VolatilityAnalyzer:
                                         <span style="color:#00e5ff;font-weight:800;margin-right:4px;">PREDICTIVE OUTLOOK:</span>
                                         <span id="spot-move-outlook-text">{_traj_summary}</span>
                                     </div>
+                                    {_buyer_card_html}
                                 </div>'''
                             except Exception as e:
                                 print(f"GEX Error: {e}")
@@ -4136,17 +4907,17 @@ class VolatilityAnalyzer:
 
                             strike_badges = []
                             if is_atm:
-                                strike_badges.append(f'<span style="background:rgba(0,229,255,0.25);color:#00e5ff;font-size:9px;font-weight:900;padding:2px 6px;border-radius:3px;border:1px solid #00e5ff;">◄ ATM</span>')
+                                strike_badges.append(f'<span style="background:rgba(0,229,255,0.2);color:#00e5ff;font-size:9px;font-weight:800;padding:2px 6px;border-radius:3px;border:1px solid #00e5ff;"><span class="legend-dot dot-atm"></span>ATM</span>')
                             if is_cw1:
-                                strike_badges.append(f'<span style="background:rgba(255,51,102,0.3);color:#ff3366;font-size:9px;font-weight:900;padding:2px 6px;border-radius:3px;border:1px solid #ff3366;box-shadow:0 0 8px #ff3366;">🔴 CALL WALL ①</span>')
+                                strike_badges.append(f'<span style="background:rgba(255,51,102,0.2);color:#ff3366;font-size:9px;font-weight:800;padding:2px 6px;border-radius:3px;border:1px solid #ff3366;"><span class="legend-dot dot-call"></span>CALL WALL ①</span>')
                             elif is_cw2:
                                 strike_badges.append(f'<span style="background:rgba(255,51,102,0.15);color:#ff6688;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;border:1px solid rgba(255,51,102,0.4);">CALL WALL ②</span>')
                             if is_pw1:
-                                strike_badges.append(f'<span style="background:rgba(0,230,118,0.3);color:#00e676;font-size:9px;font-weight:900;padding:2px 6px;border-radius:3px;border:1px solid #00e676;box-shadow:0 0 8px #00e676;">🟢 PUT WALL ①</span>')
+                                strike_badges.append(f'<span style="background:rgba(0,230,118,0.2);color:#00e676;font-size:9px;font-weight:800;padding:2px 6px;border-radius:3px;border:1px solid #00e676;"><span class="legend-dot dot-put"></span>PUT WALL ①</span>')
                             elif is_pw2:
                                 strike_badges.append(f'<span style="background:rgba(0,230,118,0.15);color:#55e088;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;border:1px solid rgba(0,230,118,0.4);">PUT WALL ②</span>')
                             if is_mp and not is_atm:
-                                strike_badges.append(f'<span style="background:rgba(255,214,0,0.2);color:#ffd54f;font-size:9px;font-weight:800;padding:2px 6px;border-radius:3px;border:1px solid #ffd54f;">🟡 MAX PAIN</span>')
+                                strike_badges.append(f'<span style="background:rgba(255,214,0,0.15);color:#ffd54f;font-size:9px;font-weight:800;padding:2px 6px;border-radius:3px;border:1px solid #ffd54f;"><span class="legend-dot dot-pin"></span>MAX PAIN</span>')
 
                             # Seller Greek & Probability metrics for merged option chain
                             ce_potm_val = r.get('ce_prob_otm', 50.0)
@@ -4154,7 +4925,7 @@ class VolatilityAnalyzer:
                             ce_potm_txt = f"{ce_potm_val:.1f}%" if not ce_itm else "—"
 
                             ce_sig = r.get('ce_signal', '')
-                            ce_sig_col = GREEN if '★' in ce_sig else ACCENT if '✓' in ce_sig else YELLOW if '~' in ce_sig else RED
+                            ce_sig_col = GREEN if 'SAFE' in ce_sig else ACCENT if 'OPTIMAL' in ce_sig else YELLOW if 'BALANCED' in ce_sig else RED
                             ce_sig_badge = f'<span style="color:{ce_sig_col};font-weight:700;font-size:10px;">{ce_sig}</span>' if not ce_itm else f'<span style="color:#64748b;font-size:10px;">ITM</span>'
 
                             ce_th_val = r.get('ce_theta', 0.0)
@@ -4165,7 +4936,7 @@ class VolatilityAnalyzer:
                             pe_potm_txt = f"{pe_potm_val:.1f}%" if not pe_itm else "—"
 
                             pe_sig = r.get('pe_signal', '')
-                            pe_sig_col = GREEN if '★' in pe_sig else ACCENT if '✓' in pe_sig else YELLOW if '~' in pe_sig else RED
+                            pe_sig_col = GREEN if 'SAFE' in pe_sig else ACCENT if 'OPTIMAL' in pe_sig else YELLOW if 'BALANCED' in pe_sig else RED
                             pe_sig_badge = f'<span style="color:{pe_sig_col};font-weight:700;font-size:10px;">{pe_sig}</span>' if not pe_itm else f'<span style="color:#64748b;font-size:10px;">ITM</span>'
 
                             pe_th_val = r.get('pe_theta', 0.0)
@@ -4204,7 +4975,7 @@ class VolatilityAnalyzer:
                         # Keep strike selection rows for standalone references
                         strike_rows_html = ''
                         for sr in s.get('strike_rows', []):
-                            sig_color_s = GREEN if '★' in sr['signal'] else ACCENT if '✓' in sr['signal'] else YELLOW if '~' in sr['signal'] else RED
+                            sig_color_s = GREEN if 'SAFE' in sr['signal'] else ACCENT if 'OPTIMAL' in sr['signal'] else YELLOW if 'BALANCED' in sr['signal'] else RED
                             p_otm_color = GREEN if sr['prob_otm'] >= 85 else ACCENT if sr['prob_otm'] >= 75 else YELLOW if sr['prob_otm'] >= 60 else RED
                             strike_rows_html += (
                                 f'<tr>'
@@ -4227,26 +4998,37 @@ class VolatilityAnalyzer:
                                 <div class="metric-box"><div class="metric-label">Straddle</div><div style="font-size:20px;font-weight:700;color:{WHITE};">{s['straddle']:.0f}</div></div>
                                 <div class="metric-box"><div class="metric-label">Exp. Move</div><div style="font-size:20px;font-weight:700;color:{WHITE};">±{s['em']:.0f} ({s['em_pct']:.1f}%)</div></div>
                                 <div class="metric-box"><div class="metric-label">Max Pain</div><div style="font-size:20px;font-weight:700;color:{YELLOW};">{max_pain_val}</div></div>
-                                <div class="metric-box" id="chain-net-gex-box" style="border-left:2px solid {'#00e676' if _net_gex_crores>=0 else '#ff3366'};">
+                                <div class="metric-box" id="chain-net-gex-box" style="border-left:2px solid {YELLOW if _is_gex_divergent else ('#00e676' if _local_is_long else '#ff3366')};">
                                     <div class="metric-label">LIVE NET GEX</div>
                                     <div id="chain-net-gex-val" style="font-size:20px;font-weight:700;color:{'#00e676' if _net_gex_crores>=0 else '#ff3366'};">{'+' if _net_gex_crores>=0 else ''}{_net_gex_crores:+.1f} Cr</div>
-                                    <div class="metric-sub" id="chain-gex-regime-sub">{'Long Gamma Pin' if _net_gex_crores>=0 else 'Short Gamma Trend'}</div>
+                                    <div class="metric-sub" id="chain-gex-regime-sub">{f"⚠️ Local {f'+' if _local_gex_crores>=0 else ''}{_local_gex_crores:.1f} Cr" if _is_gex_divergent else ('Long Gamma Pin' if _local_is_long else 'Short Gamma Trend')}</div>
                                 </div>
-                                <div class="metric-box" style="border-left:2px solid {GREEN};">
-                                    <div class="metric-label">Put Wall ①</div>
-                                    <div style="font-size:20px;font-weight:700;color:{GREEN};">{put_wall_1}</div>
+                                <div class="metric-box" id="chain-gate-box" style="border-left:2px solid {_gate_color};">
+                                    <div class="metric-label">EXECUTION GATE</div>
+                                    <div id="chain-gate-val" style="font-size:18px;font-weight:700;color:{_gate_color};">{'ARMED' if _gate_allowed else ('BUFFER' if _gate_regime == 'Buffer Zone' else 'BLOCKED')}</div>
+                                    <div class="metric-sub" id="chain-gate-sub" style="color:{_gate_color};font-size:10px;">{_gate_regime or 'Microstructure Gate'}</div>
+                                </div>
+                                <div class="metric-box" id="chain-dsp-box" style="border-left:2px solid {_dsp_color};">
+                                    <div class="metric-label">ZERO-LAG DSP</div>
+                                    <div id="chain-dsp-val" style="font-size:18px;font-weight:700;color:{_dsp_color};">{_dsp_cycle_txt}</div>
+                                    <div class="metric-sub" id="chain-dsp-sub" style="color:{_dsp_color};font-size:10px;">MESA SuperSmoother</div>
+                                </div>
+                                <div class="metric-box" style="border-left:2px solid {GREEN if put_wall_status != 'TESTING' else YELLOW};">
+                                    <div class="metric-label">Put Wall ① {f'<span style="color:#ffd54f;font-size:9px;">[TESTING]</span>' if put_wall_status == 'TESTING' else ''}</div>
+                                    <div style="font-size:20px;font-weight:700;color:{GREEN if put_wall_status != 'TESTING' else YELLOW};">{put_wall_1}</div>
                                     {f'<div class="metric-sub" style="color:#66bb6a88;">② {put_wall_2}</div>' if put_wall_2 else ''}
+                                    {f'<div class="metric-sub" style="color:#ff5252aa;">Breached: {breached_put_wall}</div>' if breached_put_wall and breached_put_wall != put_wall_1 else ''}
                                 </div>
-                                <div class="metric-box" style="border-left:2px solid {RED};">
-                                    <div class="metric-label">Call Wall ①</div>
-                                    <div style="font-size:20px;font-weight:700;color:{RED};">{call_wall_1}</div>
+                                <div class="metric-box" style="border-left:2px solid {RED if call_wall_status != 'TESTING' else YELLOW};">
+                                    <div class="metric-label">Call Wall ① {f'<span style="color:#ffd54f;font-size:9px;">[TESTING]</span>' if call_wall_status == 'TESTING' else ''}</div>
+                                    <div style="font-size:20px;font-weight:700;color:{RED if call_wall_status != 'TESTING' else YELLOW};">{call_wall_1}</div>
                                     {f'<div class="metric-sub" style="color:#ff525288;">② {call_wall_2}</div>' if call_wall_2 else ''}
                                 </div>
                                 <div class="metric-box"><div class="metric-label">15m OI VELOCITY</div><div style="font-size:20px;font-weight:700;color:{GREEN if oi_pressure=='BULLISH' else RED if oi_pressure=='BEARISH' else YELLOW};">{oi_pressure}</div><div class="metric-sub">Score: {oi_pressure_score:+.0f}</div></div>
                                 <div class="metric-box"><div class="metric-label">PCR</div><div style="font-size:20px;font-weight:700;color:{pcr_color};">{s['pcr']:.2f}</div><div class="metric-sub">{pcr_label}</div></div>
                             </div>
                             <div class="action-bar">
-                                <span style="color:{MUTED};font-size:12px;margin-right:8px;">⚡ SELL ZONES:</span>
+                                <span style="color:{MUTED};font-size:12px;margin-right:8px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>SELL ZONES:</span>
                                 <span style="color:{GREEN};font-size:16px;font-weight:700;">SELL CE &gt; {safe_ce:.0f}</span>
                                 <span style="margin:0 20px;color:{MUTED};">|</span>
                                 <span style="color:{RED};font-size:16px;font-weight:700;">SELL PE &lt; {safe_pe:.0f}</span>
@@ -4267,10 +5049,10 @@ class VolatilityAnalyzer:
                                     <button type="button" id="btn-chain-gex" class="chain-mode-btn" onclick="setChainMode('gex')" style="padding:4px 10px;font-size:10px;font-weight:800;border-radius:4px;background:rgba(255,255,255,0.05);color:#94a3b8;border:1px solid #333a60;cursor:pointer;">CLASSIC GEX</button>
                                 </div>
                                 <div style="display:flex;gap:12px;font-size:11px;font-family:'JetBrains Mono',monospace;flex-wrap:wrap;">
-                                    <span style="color:#ff3366;">🔴 CALL WALL / RESISTANCE</span>
-                                    <span style="color:#00e676;">🟢 PUT WALL / SUPPORT</span>
-                                    <span style="color:#00e5ff;">🔵 ATM PIVOT</span>
-                                    <span style="color:#ffd54f;">🟡 MAX PAIN PIN</span>
+                                    <span style="color:#ff3366;"><span class="legend-dot dot-call"></span>CALL WALL / RESISTANCE</span>
+                                    <span style="color:#00e676;"><span class="legend-dot dot-put"></span>PUT WALL / SUPPORT</span>
+                                    <span style="color:#00e5ff;"><span class="legend-dot dot-atm"></span>ATM PIVOT</span>
+                                    <span style="color:#ffd54f;"><span class="legend-dot dot-pin"></span>MAX PAIN PIN</span>
                                 </div>
                             </div>
                             <div id="master-chain-container" style="max-height:560px;overflow-y:auto;">
@@ -4507,6 +5289,133 @@ class VolatilityAnalyzer:
                             </div>
                         </div>
 
+                        <!-- 6. DYNAMIC GAMMA CASCADE & RUNAWAY RADAR -->
+                        <div id="gamma-cascade-card" class="card" style="margin-bottom:20px;border:1px solid rgba(245,158,11,0.25);background:#0d111e;border-radius:12px;padding:24px;box-shadow:0 4px 24px rgba(0,0,0,0.35);">
+                            <!-- Top Header: Title, Badges -->
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px;border-bottom:1px solid #1e2438;padding-bottom:16px;">
+                                <div style="display:flex;align-items:center;gap:12px;">
+                                    <div style="width:10px;height:10px;border-radius:50%;background:#f59e0b;box-shadow:0 0 10px #f59e0b;"></div>
+                                    <div>
+                                        <div style="font-size:15px;font-weight:800;color:#f8fafc;letter-spacing:0.5px;display:flex;align-items:center;gap:10px;">
+                                            <span>Dynamic Gamma Cascade &amp; Domino Runaway</span>
+                                            <span style="font-size:11px;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);padding:2px 8px;border-radius:4px;font-weight:700;">0 DTE Supercriticality</span>
+                                        </div>
+                                        <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
+                                            Simulating continuous Spot &rarr; Gamma &rarr; Dealer Rebalancing feedback loop across &plusmn;250 pts.
+                                        </div>
+                                    </div>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span id="gc-score-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#94a3b8;border:1px solid #232b45;letter-spacing:0.3px;font-family:'JetBrains Mono',monospace;">
+                                        CRITICALITY: 0/100
+                                    </span>
+                                    <span id="gc-status-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:rgba(107,114,128,0.15);color:#9ca3af;border:1px solid rgba(107,114,128,0.3);letter-spacing:0.3px;">
+                                        SUB-CRITICAL RANGE
+                                    </span>
+                                    <span id="gc-direction-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#38bdf8;border:1px solid #232b45;">
+                                        NEUTRAL EXPANSION
+                                    </span>
+                                </div>
+                            </div>
+
+                            <!-- 5 Key Cascade Indicators Grid -->
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:14px;margin-bottom:20px;">
+                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
+                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:0.5px;">LIVE SPOT</div>
+                                    <div id="gc-spot-val" style="font-size:24px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
+                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Current Anchor</div>
+                                </div>
+                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
+                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#10b981;letter-spacing:0.5px;">TIPPING POINT UP</div>
+                                    <div id="gc-tipping-up" style="font-size:24px;font-weight:800;color:#10b981;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
+                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Bullish Runaway Threshold</div>
+                                </div>
+                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
+                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#ef4444;letter-spacing:0.5px;">TIPPING POINT DOWN</div>
+                                    <div id="gc-tipping-down" style="font-size:24px;font-weight:800;color:#ef4444;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
+                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Bearish Waterfall Threshold</div>
+                                </div>
+                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
+                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#f59e0b;letter-spacing:0.5px;">INDUCED DRIFT MULTIPLIER</div>
+                                    <div id="gc-drift-val" style="font-size:24px;font-weight:800;color:#f59e0b;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
+                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Kyle's &lambda; Feedback Force</div>
+                                </div>
+                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
+                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#38bdf8;letter-spacing:0.5px;">HEDGING GRADIENT</div>
+                                    <div id="gc-gradient-val" style="font-size:24px;font-weight:800;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
+                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Delta Hedging Acceleration</div>
+                                </div>
+                            </div>
+
+                            <!-- Domino Strike Chain Reaction Map -->
+                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:16px 18px;margin-bottom:20px;">
+                                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+                                    <div style="font-size:12px;font-weight:800;color:#cbd5e1;letter-spacing:0.8px;display:flex;align-items:center;gap:6px;">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                        <span>DOMINO RUNWAY &amp; EXHAUSTION WALL SEQUENCE</span>
+                                    </div>
+                                    <span style="font-size:11px;color:#64748b;">Each domino ignites dealer delta flows until hitting exhaustion</span>
+                                </div>
+                                <div id="gc-domino-container" style="display:flex;align-items:center;gap:8px;overflow-x:auto;padding-bottom:6px;">
+                                    <div style="font-size:12px;color:#64748b;padding:8px 0;">Evaluating domino pathway...</div>
+                                </div>
+                            </div>
+
+                            <!-- Asymmetric 0 DTE Option Rocket Card (Hero Opportunity) -->
+                            <div id="gc-rocket-card" style="display:none;background:linear-gradient(135deg, #10172d 0%, #151e3a 100%);border:1px solid rgba(245,158,11,0.4);border-radius:10px;padding:18px;margin-bottom:20px;box-shadow:0 4px 16px rgba(245,158,11,0.08);">
+                                <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+                                    <div>
+                                        <div style="display:flex;align-items:center;gap:8px;">
+                                            <span style="font-size:10px;font-weight:800;color:#000;background:#f59e0b;padding:3px 8px;border-radius:4px;letter-spacing:0.5px;">ASYMMETRIC OPTION ROCKET</span>
+                                            <span style="font-size:10px;font-weight:700;color:#cbd5e1;background:#1e293b;padding:3px 8px;border-radius:4px;">0 DTE RUNAWAY VEHICLE</span>
+                                        </div>
+                                        <div id="gc-rk-strike" style="font-size:22px;font-weight:900;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:6px;">--</div>
+                                    </div>
+                                    <div style="text-align:right;">
+                                        <div style="font-size:10px;color:#94a3b8;font-weight:600;">LTP &bull; GAMMA EFFICIENCY</div>
+                                        <div style="display:flex;align-items:baseline;gap:8px;justify-content:flex-end;">
+                                            <span id="gc-rk-ltp" style="font-size:22px;font-weight:900;color:#f59e0b;font-family:'JetBrains Mono',monospace;">₹--</span>
+                                            <span id="gc-rk-leverage" style="font-size:12px;font-weight:800;color:#10b981;background:rgba(16,185,129,0.15);padding:2px 6px;border-radius:4px;">--x</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(110px, 1fr));gap:8px;text-align:center;margin-bottom:12px;">
+                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
+                                        <div style="font-size:10px;color:#94a3b8;font-weight:700;">BUY ZONE</div>
+                                        <div id="gc-rk-buy" style="font-size:13px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
+                                    </div>
+                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
+                                        <div style="font-size:10px;color:#10b981;font-weight:700;">TARGET 1 (DOMINO 1)</div>
+                                        <div id="gc-rk-t1" style="font-size:13px;font-weight:800;color:#10b981;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
+                                    </div>
+                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
+                                        <div style="font-size:10px;color:#38bdf8;font-weight:700;">TARGET 2 (RUNAWAY)</div>
+                                        <div id="gc-rk-t2" style="font-size:13px;font-weight:800;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
+                                    </div>
+                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
+                                        <div style="font-size:10px;color:#ef4444;font-weight:700;">HARD STOP LOSS</div>
+                                        <div id="gc-rk-sl" style="font-size:13px;font-weight:800;color:#ef4444;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
+                                    </div>
+                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
+                                        <div style="font-size:10px;color:#f59e0b;font-weight:700;">RISK : REWARD</div>
+                                        <div id="gc-rk-rr" style="font-size:13px;font-weight:800;color:#f59e0b;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
+                                    </div>
+                                </div>
+                                <div id="gc-rk-rationale" style="font-size:11px;color:#94a3b8;line-height:1.4;"></div>
+                            </div>
+
+                            <!-- Bottom Action Plan Strip -->
+                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+                                <div style="display:flex;align-items:center;gap:10px;">
+                                    <span style="font-size:11px;font-weight:800;color:#f59e0b;text-transform:uppercase;letter-spacing:0.5px;">CASCADE ACTION:</span>
+                                    <span id="gc-action-text" style="font-size:13px;font-weight:600;color:#ffffff;">Simulating dynamic dealer rebalance feedback...</span>
+                                </div>
+                                <div style="font-size:11px;color:#64748b;">
+                                    Autoupdating with 0 DTE Spot Shifts
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- 3. REAL-TIME OI DYNAMICS & ORDER FLOW RADAR -->
                         <div class="card" id="oi-velocity-card" style="margin-top:16px;margin-bottom:14px;padding:0;overflow:hidden;border:1px solid rgba(0,229,255,0.25);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,0.45);background:rgba(13,17,36,0.95);">
                             <!-- Top Header Toolbar -->
@@ -4594,7 +5503,7 @@ class VolatilityAnalyzer:
                                 <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(320px, 1fr));gap:12px;">
                                     <!-- Panel A: Major Structural Levels (Call Wall, Put Wall, ATM) -->
                                     <div style="background:rgba(18,24,52,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px;">
-                                        <div style="font-size:11px;font-weight:800;color:#ffd54f;margin-bottom:8px;letter-spacing:0.5px;">🏛️ MAJOR STRUCTURAL LEVELS</div>
+                                        <div style="font-size:11px;font-weight:800;color:#ffd54f;margin-bottom:8px;letter-spacing:0.5px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><line x1="3" y1="21" x2="21" y2="21"/><line x1="3" y1="10" x2="21" y2="10"/><polyline points="5 6 12 3 19 6"/><line x1="4" y1="10" x2="4" y2="21"/><line x1="20" y1="10" x2="20" y2="21"/></svg>MAJOR STRUCTURAL LEVELS</div>
                                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-family:'JetBrains Mono',monospace;">
                                             <div style="background:rgba(255,51,102,0.06);border:1px solid rgba(255,51,102,0.25);border-radius:6px;padding:6px 8px;">
                                                 <div style="font-size:10px;color:#94a3b8;">CALL WALL (Ceiling)</div>
@@ -4615,7 +5524,7 @@ class VolatilityAnalyzer:
                                     <!-- Panel B: Outlier Hotspots (Where Major Change Happened) -->
                                     <div style="background:rgba(18,24,52,0.85);border:1px solid rgba(0,229,255,0.2);border-radius:8px;padding:10px 14px;">
                                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                                            <span style="font-size:11px;font-weight:800;color:#00e5ff;letter-spacing:0.5px;">⚡ WHERE MAJOR CHANGE HAPPENED</span>
+                                            <span style="font-size:11px;font-weight:800;color:#00e5ff;letter-spacing:0.5px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:4px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>WHERE MAJOR CHANGE HAPPENED</span>
                                             <span id="oi-net-pressure-pill" style="font-size:10px;font-weight:800;color:#ffd54f;background:rgba(255,213,79,0.12);border:1px solid #ffd54f;padding:2px 6px;border-radius:4px;font-family:'JetBrains Mono',monospace;">NET: --</span>
                                         </div>
                                         <!-- Call vs Put Flow Breakdown Cards -->
@@ -4668,10 +5577,10 @@ class VolatilityAnalyzer:
                             <!-- Bottom Flow Legend Guide Strip -->
                             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 18px;background:rgba(15,20,38,0.95);border-top:1px solid rgba(255,255,255,0.06);font-size:11px;font-family:'JetBrains Mono',monospace;flex-wrap:wrap;gap:8px;">
                                 <div style="display:flex;gap:14px;flex-wrap:wrap;">
-                                    <span style="color:#ff3366;">🔴 CALL WRITING (RESISTANCE)</span>
-                                    <span style="color:#00e5ff;">🔵 CALL SHORT COVERING</span>
-                                    <span style="color:#00e676;">🟢 PUT WRITING (SUPPORT)</span>
-                                    <span style="color:#ff9100;">🟠 PUT CAPITULATION</span>
+                                    <span style="color:#ff3366;"><span class="legend-dot dot-call"></span>CALL WRITING (RESISTANCE)</span>
+                                    <span style="color:#00e5ff;"><span class="legend-dot dot-cyan"></span>CALL SHORT COVERING</span>
+                                    <span style="color:#00e676;"><span class="legend-dot dot-put"></span>PUT WRITING (SUPPORT)</span>
+                                    <span style="color:#ff9100;"><span class="legend-dot dot-orange"></span>PUT CAPITULATION</span>
                                 </div>
                                 <div style="color:#94a3b8;font-size:10px;">
                                     <span>░░ DOTTED GHOST BARS: CURRENT LIVE FLOW (WHEN REWOUND)</span>
@@ -5528,7 +6437,7 @@ class VolatilityAnalyzer:
                         _sz_base_lots = _sz.get('base_lots', 11)
                         _sz_ce_lots = _sz.get('ce_lots', 7)
                         _sz_pe_lots = _sz.get('pe_lots', 7)
-                        _sz_badge = _sz.get('verdict_badge', '⚡ INCREASE SIZE (125%)')
+                        _sz_badge = _sz.get('verdict_badge', 'INCREASE SIZE (125%)')
                         _sz_color = _sz.get('verdict_color', GREEN)
                         _sz_deploy_pct = _sz.get('deployment_pct', 125.0)
                         _sz_stress_loss = _sz.get('stress_test', {}).get('estimated_loss_inr', 18000.0)
@@ -5729,8 +6638,9 @@ class VolatilityAnalyzer:
                             <!-- 1. Price-Grounded VRP & Expected Move Matrix -->
                             <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-                                    <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px;">
-                                        💰 VOLATILITY RISK PREMIUM IN PRICE (POINTS & RUPEES)
+                                    <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px; display:flex; align-items:center; gap:6px;">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                                        <span>VOLATILITY RISK PREMIUM IN PRICE (POINTS &amp; RUPEES)</span>
                                     </div>
                                     <div style="font-size:11px; color:{MUTED};">
                                         NIFTY Spot: <strong style="color:{WHITE}; font-family:var(--font-mono);">{spot:,.2f}</strong> · Lot Size: <strong style="color:{ACCENT};">{_lot} Qty</strong>
@@ -5764,7 +6674,7 @@ class VolatilityAnalyzer:
                                             </div>
                                         </div>
                                         <div class="metric-sub" style="color:{'#00e676' if _daily_vrp_pts > 0 else '#ff3366'}; font-weight:700; margin-top:8px;">
-                                            {'⚡ Sellers harvest +' + f'{_daily_vrp_pts:.1f} pts daily theta buffer' if _daily_vrp_pts > 0 else '⚠️ Buyers hold statistical vol discount (-' + f'{abs(_daily_vrp_pts):.1f} pts)'}
+                                            {'Sellers harvest +' + f'{_daily_vrp_pts:.1f} pts daily theta buffer' if _daily_vrp_pts > 0 else 'Buyers hold statistical vol discount (-' + f'{abs(_daily_vrp_pts):.1f} pts)'}
                                         </div>
                                     </div>
 
@@ -5795,7 +6705,7 @@ class VolatilityAnalyzer:
                                             </div>
                                         </div>
                                         <div class="metric-sub" style="color:{'#00e676' if _straddle_vrp_pts > 0 else '#ff3366'}; font-weight:700; margin-top:8px;">
-                                            {'💰 Option Sellers Edge: Premium Overpriced by ' + f'{_straddle_edge_pct:+.1f}%' if _straddle_vrp_pts > 0 else '🎯 Option Buyers Edge: Straddle Discounted by ' + f'{abs(_straddle_edge_pct):.1f}%'}
+                                            {'Option Sellers Edge: Premium Overpriced by ' + f'{_straddle_edge_pct:+.1f}%' if _straddle_vrp_pts > 0 else 'Option Buyers Edge: Straddle Discounted by ' + f'{abs(_straddle_edge_pct):.1f}%'}
                                         </div>
                                     </div>
 
@@ -5867,8 +6777,9 @@ class VolatilityAnalyzer:
                             <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
                                     <div>
-                                        <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px;">
-                                            📐 MULTI-HORIZON VOLATILITY TERM STRUCTURE MATRIX
+                                        <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px; display:flex; align-items:center; gap:6px;">
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                                            <span>MULTI-HORIZON VOLATILITY TERM STRUCTURE MATRIX</span>
                                         </div>
                                         <div style="font-size:11px; color:{MUTED}; margin-top:2px;">
                                             Term Slope (5D - 60D): <strong style="color:{'#ff3366' if (_rv_5d - _rv_60d) > 1 else '#00e676' if (_rv_5d - _rv_60d) < -1 else ACCENT}; font-family:var(--font-mono);">{_rv_5d - _rv_60d:+.2f}%</strong> ({'Inverted / Backwardation' if (_rv_5d - _rv_60d) > 1 else 'Normal Contango' if (_rv_5d - _rv_60d) < -1 else 'Flat Curve'}) · Consensus RV: <strong style="color:{WHITE}; font-family:var(--font-mono);">{_rv_cons:.2f}%</strong>
@@ -5903,8 +6814,9 @@ class VolatilityAnalyzer:
                             <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
                                     <div>
-                                        <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px;">
-                                            📈 HISTORICAL VOLATILITY EVOLUTION & PAST NUMBERS
+                                        <div style="font-size:12px; font-weight:800; color:{ACCENT}; text-transform:uppercase; letter-spacing:1px; display:flex; align-items:center; gap:6px;">
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+                                            <span>HISTORICAL VOLATILITY EVOLUTION &amp; PAST NUMBERS</span>
                                         </div>
                                         <div style="font-size:11px; color:{MUTED}; margin-top:2px;">
                                             Compare current realized volatility directly against yesterday, 5 days ago, 20 days ago, and 1-year macro range
@@ -5951,15 +6863,26 @@ class VolatilityAnalyzer:
 <div id="frag-mm">{mm_tab_html}</div>
 <div id="frag-builder">{builder_tab_html}</div>
 <div id="frag-spot" data-spot="{spot:.0f}" data-time="{now_str}"></div>'''
-                    # Atomic write to prevent lock contention on Windows
-                    frag_tmp = frag_path + '.tmp'
-                    with open(frag_tmp, 'w', encoding='utf-8') as f:
-                        f.write(fragment_html)
-                    try:
-                        os.replace(frag_tmp, frag_path)
-                    except Exception:
-                        with open(frag_path, 'w', encoding='utf-8') as f:
-                            f.write(fragment_html)
+                    # Atomic-write fragment file (serialized via lock)
+                    with _dashboard_write_lock:
+                        try:
+                            frag_tmp = f"{frag_path}.{os.getpid()}_{time.time_ns()}.tmp"
+                            with open(frag_tmp, 'w', encoding='utf-8') as f:
+                                f.write(fragment_html)
+                            try:
+                                os.replace(frag_tmp, frag_path)
+                            except Exception:
+                                # os.replace can fail on Windows if the file is open;
+                                # fall back to direct write (still inside lock, so safe)
+                                with open(frag_path, 'w', encoding='utf-8') as f:
+                                    f.write(fragment_html)
+                                if os.path.exists(frag_tmp):
+                                    try:
+                                        os.remove(frag_tmp)
+                                    except Exception:
+                                        pass
+                        except Exception as err:
+                            print(f"[DashboardWrite] Non-fatal fragment write error: {err}")
 
                     # Write full page (clean modular shell + live client controllers)
                     full_html = f'''<!DOCTYPE html>
@@ -6005,6 +6928,14 @@ class VolatilityAnalyzer:
             </div>
 
             <div class="system-badges">
+                <span id="top-gate-badge" class="status-indicator" style="background:{_gate_color}18; color:{_gate_color}; border:1px solid {_gate_color}44; font-size:11px; font-weight:800; cursor:pointer;" title="{_gate_reason}">
+                    <span id="top-gate-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:{_gate_color}; margin-right:5px;"></span>
+                    <span id="top-gate-text">{'GATE: OPEN' if _gate_allowed else ('GATE: LOCKED' if _gate_regime == 'Buffer Zone' else 'GATE: BLOCKED')}</span>
+                </span>
+                <span id="top-dsp-badge" class="status-indicator" style="background:rgba(0,229,255,0.12); color:{_dsp_color}; border:1px solid rgba(0,229,255,0.3); font-size:11px; font-weight:800;" title="Zero-Lag DSP Signal Engine">
+                    <span id="top-dsp-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:{_dsp_color}; margin-right:5px;"></span>
+                    <span id="top-dsp-text">{_dsp_badge_txt}</span>
+                </span>
                 <span id="ws-status-badge" class="status-indicator">
                     <span class="pulse-dot"></span> LIVE
                 </span>
@@ -6015,19 +6946,36 @@ class VolatilityAnalyzer:
 
     <!-- Tab Navigation -->
     <nav class="tab-navigation">
-        <button class="tab-btn active" data-tab="regime"><span>REGIME & VOLATILITY</span></button>
-        <button class="tab-btn" data-tab="iv"><span>IV SURFACE</span></button>
-        <button class="tab-btn" data-tab="chain"><span>OPTION CHAIN & GREEKS</span></button>
-        <button class="tab-btn" data-tab="theta"><span>GREEKS</span></button>
-        <button class="tab-btn" data-tab="mm"><span>GAMMA EXPLOSION & MM</span></button>
-        <button class="tab-btn" data-tab="builder"><span>STRATEGY BUILDER</span></button>
+        <button class="tab-btn active" data-tab="regime">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            <span>REGIME &amp; VOLATILITY</span>
+        </button>
+        <button class="tab-btn" data-tab="iv">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            <span>IV SURFACE</span>
+        </button>
+        <button class="tab-btn" data-tab="chain">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+            <span>OPTION CHAIN &amp; GREEKS</span>
+        </button>
+        <button class="tab-btn" data-tab="theta">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
+            <span>GREEKS</span>
+        </button>
+        <button class="tab-btn" data-tab="mm">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>GAMMA EXPLOSION &amp; MM</span>
+        </button>
+        <button class="tab-btn" data-tab="builder">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+            <span>STRATEGY BUILDER</span>
+        </button>
     </nav>
 
     <!-- Main Workspace Container -->
     <main class="workspace-container" id="dash-container">
         <section id="tab-regime" class="tab-content active">{regime_tab_html}</section>
         <section id="tab-iv" class="tab-content">{iv_tab_html}</section>
-        <section id="tab-vol" class="tab-content" style="display:none;"></section>
         <section id="tab-chain" class="tab-content">{chain_tab_html}</section>
         <section id="tab-theta" class="tab-content">{theta_tab_html}</section>
         <section id="tab-mm" class="tab-content">{mm_tab_html}</section>
@@ -6040,47 +6988,50 @@ class VolatilityAnalyzer:
     <script src="/static/js/gamma_explosion_terminal.js?v=20260918_v2"></script>
     <script src="/static/js/advanced_vol_terminal.js?v=20260918_v2"></script>
     <script src="/static/js/gex_rebalance_radar.js?v=20260918_v2"></script>
+    <script src="/static/js/gamma_cascade_radar.js?v=20260924_v1"></script>
     <script src="/static/js/oi_velocity_radar.js?v=20260918_v2"></script>
     <script src="/static/js/iv_surface_terminal.js?v=20260918_v2"></script>
-    <script src="/static/js/strategy_builder_terminal.js?v=20260922_v1"></script>
+    <script src="/static/js/backtest_studio.js?v=20260930_v1_plain_english"></script>
+    <script src="/static/js/strategy_builder_terminal.js?v=20260923_v1"></script>
     <script src="/static/js/dashboard_core.js?v=20260918_v2"></script>
 </body>
 </html>'''
-                    # Atomic write for unified_dashboard.html
-                    html_tmp = html_path + '.tmp'
-                    with open(html_tmp, 'w', encoding='utf-8') as f:
-                        f.write(full_html)
-                    try:
-                        os.replace(html_tmp, html_path)
-                    except Exception:
-                        with open(html_path, 'w', encoding='utf-8') as f:
-                            f.write(full_html)
-
-                    try:
-                        tpl_dest = os.path.join(dashboard_dir, 'templates', 'unified_dashboard.html')
-                        tpl_tmp = tpl_dest + '.tmp'
-                        with open(tpl_tmp, 'w', encoding='utf-8') as f:
+                    # Atomic write for unified_dashboard.html (serialized via lock)
+                    with _dashboard_write_lock:
+                        html_tmp = html_path + '.tmp'
+                        with open(html_tmp, 'w', encoding='utf-8') as f:
                             f.write(full_html)
                         try:
-                            os.replace(tpl_tmp, tpl_dest)
+                            os.replace(html_tmp, html_path)
                         except Exception:
-                            with open(tpl_dest, 'w', encoding='utf-8') as f:
+                            with open(html_path, 'w', encoding='utf-8') as f:
                                 f.write(full_html)
-                    except Exception:
-                        pass
 
-                    try:
-                        frag_dest = os.path.join(dashboard_dir, 'unified_dashboard_fragment.html')
-                        frag_tmp = frag_dest + '.tmp'
-                        with open(frag_tmp, 'w', encoding='utf-8') as f:
-                            f.write(fragment_html)
                         try:
-                            os.replace(frag_tmp, frag_dest)
+                            tpl_dest = os.path.join(dashboard_dir, 'templates', 'unified_dashboard.html')
+                            tpl_tmp = tpl_dest + '.tmp'
+                            with open(tpl_tmp, 'w', encoding='utf-8') as f:
+                                f.write(full_html)
+                            try:
+                                os.replace(tpl_tmp, tpl_dest)
+                            except Exception:
+                                with open(tpl_dest, 'w', encoding='utf-8') as f:
+                                    f.write(full_html)
                         except Exception:
-                            with open(frag_dest, 'w', encoding='utf-8') as f:
+                            pass
+
+                        try:
+                            frag_dest = os.path.join(dashboard_dir, 'unified_dashboard_fragment.html')
+                            frag_tmp = frag_dest + '.tmp'
+                            with open(frag_tmp, 'w', encoding='utf-8') as f:
                                 f.write(fragment_html)
-                    except Exception:
-                        pass
+                            try:
+                                os.replace(frag_tmp, frag_dest)
+                            except Exception:
+                                with open(frag_dest, 'w', encoding='utf-8') as f:
+                                    f.write(fragment_html)
+                        except Exception:
+                            pass
 
                     if first_run:
                         _dashboard_url = "http://127.0.0.1:8082/"
@@ -6173,7 +7124,7 @@ class VolatilityAnalyzer:
                 self._expiries.append(e)
                 seen.add(e)
 
-        print(f"\n  ✓ Expiries locked: {', '.join(self._expiries)}")
+        print(f"\n  [OK] Expiries locked: {', '.join(self._expiries)}")
         return True
 
     def run(self):

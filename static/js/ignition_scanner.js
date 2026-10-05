@@ -46,7 +46,7 @@
         toast.style.background = isSuccess ? '#0d2818' : '#3d0c11';
         toast.style.color = isSuccess ? '#00e676' : '#ff5252';
         toast.style.border = `1px solid ${isSuccess ? '#00e676' : '#ff5252'}`;
-        toast.innerHTML = (isSuccess ? '✅ ' : '⚠️ ') + msg;
+        toast.innerHTML = (isSuccess ? '' : '[!] ') + msg;
         toast.style.opacity = '1';
         toast.style.transform = 'translateY(0)';
 
@@ -81,7 +81,7 @@
         if (compEl) compEl.textContent = `${data.compressed_count || 0} / ${data.scan_count || 0}`;
         if (spotCompEl) {
             const isComp = !!data.spot_compressed;
-            spotCompEl.textContent = isComp ? '⚡ Coiling (Tight Range)' : 'Normal Movement';
+            spotCompEl.textContent = isComp ? 'Coiling (Tight Range)' : 'Normal Movement';
             spotCompEl.style.color = isComp ? '#ffd54f' : '#94a3b8';
         }
         if (tsEl && data.timestamp) tsEl.textContent = 'Updated: ' + data.timestamp;
@@ -92,7 +92,7 @@
         if (candidates.length === 0) {
             container.innerHTML = `
                 <div style="grid-column: 1 / -1; padding: 32px 16px; text-align: center; background: rgba(255,255,255,0.02); border: 1px dashed #222744; border-radius: 8px;">
-                    <div style="font-size: 24px; margin-bottom: 8px;">📡</div>
+                    <div style="font-size: 24px; margin-bottom: 8px;"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#868993" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg></div>
                     <div style="font-size: 13px; font-weight: 700; color: #94a3b8;">Scanning ATM ± 6 strikes for Compression → Ignition setups...</div>
                     <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Candidates will appear when option premium coils in a tight base and spot triggers a high-velocity gamma move.</div>
                 </div>
@@ -147,7 +147,7 @@
                     </div>
                     <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
                         <span style="font-size:10px; font-weight:900; padding:3px 10px; border-radius:4px; background:${statusBg}; color:${statusColor}; border:1px solid ${statusBorder}; letter-spacing:0.5px;">
-                            ${isIgniting ? '🔥 IGNITING' : '⚡ COILING'}
+                            ${isIgniting ? 'IGNITING' : 'COILING'}
                         </span>
                         <div style="font-size:11px; font-weight:800; color:#ffd54f; font-family:'JetBrains Mono',monospace;">
                             Score: ${cand.confluence_score}/100
@@ -190,8 +190,8 @@
 
                 <!-- Diagnostics & Trigger Reason -->
                 <div style="font-size:10px; color:#94a3b8; line-height:1.4; background:rgba(255,255,255,0.02); padding:6px 8px; border-radius:4px;">
-                    <div>⚡ <b>Trigger:</b> <span style="color:#e2e8f0;">${cand.ignition_source || 'Compression building'}</span></div>
-                    <div style="margin-top:2px;">🛡️ <b>Invalidation:</b> <span style="color:#64748b;">${cand.invalidation || 'Spot reverses inside range'}</span></div>
+                    <div><b>Trigger:</b> <span style="color:#e2e8f0;">${cand.ignition_source || 'Compression building'}</span></div>
+                    <div style="margin-top:2px;"><b>Invalidation:</b> <span style="color:#64748b;">${cand.invalidation || 'Spot reverses inside range'}</span></div>
                 </div>
 
                 <!-- Action Controls: Lot Size Selector + TRACK THIS Button -->
@@ -205,7 +205,7 @@
                     </select>
 
                     <button onclick="window.IgnitionScanner.trackCandidate('${candJson}', ${idx})" style="flex:1; background:linear-gradient(135deg, #00e676, #00b0ff); border:none; color:#0b0f19; font-size:11px; font-weight:900; padding:8px 12px; border-radius:6px; cursor:pointer; letter-spacing:0.5px; display:flex; align-items:center; justify-content:center; gap:6px; box-shadow:0 0 12px rgba(0,230,118,0.3); transition:opacity 0.2s ease;">
-                        <span>🚀 TRACK THIS</span>
+                        <span>TRACK THIS</span>
                     </button>
                 </div>
             `;

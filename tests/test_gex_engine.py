@@ -110,5 +110,22 @@ class TestGexEngine(unittest.TestCase):
         self.assertIn('gex_lots_50pt', df.columns)
         self.assertIn('gex_crores_100pt', df.columns)
 
+    def test_zero_and_corrupted_strikes_stability(self):
+        """Verify unified GEX calculation handles zero, negative, NaN strikes and spots cleanly."""
+        from GEXEngine import GEXEngine as UnifiedGEXEngine
+        dirty_chain = pd.DataFrame({
+            'strike': [0.0, -100.0, float('nan'), 24400, 24500, 24600],
+            'type': ['CE', 'PE', 'CE', 'PE', 'CE', 'CE'],
+            'oi': [1000, 2000, 3000, 1000000, 500000, 1500000],
+            'iv': [0.0, -0.5, float('nan'), 0.12, 0.14, 0.15],
+            'dte': [0.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        })
+        res = UnifiedGEXEngine.compute_gex(dirty_chain, spot=24500.0, T=1.0 / 365.0)
+        self.assertIn('s_flip', res)
+        self.assertTrue(np.isfinite(res['s_flip']), "S_flip must be finite even with corrupted input strikes")
+        self.assertGreater(res['s_flip'], 0.0)
+        self.assertNotIn(0.0, res['profile'])
+        self.assertNotIn(-100.0, res['profile'])
+
 if __name__ == '__main__':
     unittest.main()

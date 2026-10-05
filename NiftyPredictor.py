@@ -43,7 +43,8 @@ SYMBOL = "NSE:NIFTY50-INDEX"
 TIMEFRAME = "1" # 1 Minute
 LOOKBACK_DAYS = 300
 SEQ_LEN = 60 # Look back 60 minutes
-MODEL_PATH = "models/nifty_lstm_15m_opt_v1.keras"
+MODEL_PATH   = "models/nifty_lstm_15m_opt_v1.keras"
+SCALER_PATH  = "models/nifty_lstm_15m_opt_v1_scaler.pkl"   # Paired scaler — must match model
 
 try:
     import config as _cfg
@@ -62,7 +63,7 @@ class NiftyRangePredictor:
         self.analytics = OptionAnalytics()
         self.gex_cache = None
         self.gex_last_update = None
-        self.scaler = StandardScaler()
+        self.scaler: Optional[StandardScaler] = None   # loaded from disk; never re-fit at inference
         self.data = pd.DataFrame()
         self.data_hub = DataHubClient()
 
@@ -282,13 +283,21 @@ class NiftyRangePredictor:
         data_x = valid_df[feature_cols].values
         data_y = valid_df[self.target_cols].values
         
+        # Fit the scaler once on training data and save it alongside the model
+        self.scaler = StandardScaler()
         data_x_scaled = self.scaler.fit_transform(data_x)
-        
+        try:
+            import joblib
+            joblib.dump(self.scaler, SCALER_PATH)
+            print(f"[NiftyPredictor] Scaler saved to {SCALER_PATH}")
+        except Exception as _se:
+            print(f"[NiftyPredictor] Warning: could not save scaler: {_se}")
+
         X, y = [], []
         for i in range(len(data_x_scaled) - SEQ_LEN):
             X.append(data_x_scaled[i : i+SEQ_LEN])
-            y.append(data_y[i+SEQ_LEN-1]) 
-            
+            y.append(data_y[i+SEQ_LEN-1])
+
         return np.array(X), np.array(y), feature_cols
 
     # --- Training ---
@@ -387,6 +396,21 @@ class NiftyRangePredictor:
             print("Error loading model.")
             return
 
+        # ── Load the paired scaler (must have been saved at training time) ──
+        try:
+            import joblib
+            self.scaler = joblib.load(SCALER_PATH)
+            print(f"[NiftyPredictor] Scaler loaded from {SCALER_PATH}")
+        except FileNotFoundError:
+            print(
+                f"[NiftyPredictor] CRITICAL: Scaler file not found at {SCALER_PATH}.\n"
+                "  Please retrain the model (option 2 in the menu) to generate a paired scaler."
+            )
+            return
+        except Exception as _le:
+            print(f"[NiftyPredictor] Failed to load scaler: {_le}")
+            return
+
         # ── Model input-shape guard ─────────────────────────────────────────
         expected_features = len(self.feature_cols)
         if self.model is not None:
@@ -455,9 +479,12 @@ class NiftyRangePredictor:
                 
                 if current_prediction is None or current_prediction['start'] != block_start:
                     if len(df_features) >= SEQ_LEN:
-                        all_feats = df_features[self.feature_cols].values
-                        self.scaler.fit(all_feats)
-                        
+                        # ── Use pre-trained scaler — NEVER re-fit at inference time ──
+                        if self.scaler is None:
+                            print("[NiftyPredictor] Scaler not loaded — skipping prediction this cycle.")
+                            time.sleep(5)
+                            continue
+
                         last_seq = df_features.iloc[-SEQ_LEN:][self.feature_cols].values
                         last_seq_scaled = self.scaler.transform(last_seq)
                         

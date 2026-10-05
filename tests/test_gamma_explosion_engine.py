@@ -114,6 +114,45 @@ class TestGammaExplosionEngine(unittest.TestCase):
         self.assertIn('retest_absorptions', payload)
         self.assertIn('explosion_targets', payload)
 
+    def test_gamma_explosion_model_compute_signal(self):
+        from GammaExplosionModel import GammaExplosionModel
+        model = GammaExplosionModel(fyers_instance=None)
+        sig = model.compute_signal(expiry='2026-09-24', df=self.chain_df, spot=23500.0)
+
+        self.assertTrue(sig['ok'])
+        self.assertIn('composite_score', sig)
+        self.assertIn('direction', sig)
+        self.assertIn('net_gex', sig)
+        self.assertIn('gex_flip_point', sig)
+        self.assertIn('trigger', sig)
+        self.assertIsInstance(sig['profile'], list)
+
+    def test_gamma_explosion_model_rolling_median_oi_surge(self):
+        from GammaExplosionModel import GammaExplosionModel
+        model = GammaExplosionModel(fyers_instance=None)
+
+        # Base snapshot: 23500 CE has OI 10000
+        df1 = pd.DataFrame([{'strike': 23500, 'type': 'CE', 'oi': 10000, 'iv': 0.15}])
+        surge1 = model._compute_oi_surge(df1, 23500.0)
+        self.assertTrue(surge1['first_cycle'])
+
+        # Snapshot 2: OI moves to 10100
+        df2 = pd.DataFrame([{'strike': 23500, 'type': 'CE', 'oi': 10100, 'iv': 0.15}])
+        surge2 = model._compute_oi_surge(df2, 23500.0)
+        self.assertFalse(surge2['first_cycle'])
+
+        # Snapshot 3: Exchange glitch/spike to 50000
+        df3 = pd.DataFrame([{'strike': 23500, 'type': 'CE', 'oi': 50000, 'iv': 0.15}])
+        surge3 = model._compute_oi_surge(df3, 23500.0)
+
+        # Snapshot 4: Back to normal 10200
+        # Rolling median across [10000, 10100, 50000] is 10100!
+        # The glitch (50000) does not corrupt the baseline because median(10000, 10100, 50000) = 10100
+        df4 = pd.DataFrame([{'strike': 23500, 'type': 'CE', 'oi': 10200, 'iv': 0.15}])
+        surge4 = model._compute_oi_surge(df4, 23500.0)
+        # Relative to median 10100, delta should be ~100, NOT a huge negative crash from 50000!
+        self.assertAlmostEqual(surge4['call_build'], 100.0, delta=10.0)
+
 
 if __name__ == '__main__':
     unittest.main()

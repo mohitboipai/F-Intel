@@ -54,12 +54,12 @@
                 const isBig = expMove.tier === 'TIER_3_BIG_MOVE';
                 const isSmall = expMove.tier === 'TIER_1_SMALL_MOVE';
                 if (isBig) {
-                    moveEl.textContent = `⚡ BIG MOVE (${minP} – ${maxP} pts)`;
+                    moveEl.textContent = `EXPANSION (${minP} – ${maxP} pts)`;
                     moveEl.style.color = '#f87171';
                     moveEl.style.background = 'rgba(239, 68, 68, 0.15)';
                     moveEl.style.borderColor = 'rgba(239, 68, 68, 0.35)';
                 } else if (isSmall) {
-                    moveEl.textContent = `🛡️ PIN / CHOP (${minP} – ${maxP} pts)`;
+                    moveEl.textContent = `PIN / CHOP (${minP} – ${maxP} pts)`;
                     moveEl.style.color = '#34d399';
                     moveEl.style.background = 'rgba(16, 185, 129, 0.15)';
                     moveEl.style.borderColor = 'rgba(16, 185, 129, 0.35)';
@@ -223,10 +223,10 @@
             }
         };
 
-        updateSensor('gr-sensor-gex', 'dealer_gex', '⚡', 'GEX');
-        updateSensor('gr-sensor-oi', 'oi_flow', '🌊', 'OI Flow');
-        updateSensor('gr-sensor-abs', 'absorption', '🕯️', 'Absorption');
-        updateSensor('gr-sensor-vol', 'vol_skew', '📊', 'Vol Skew');
+        updateSensor('gr-sensor-gex', 'dealer_gex', '', 'GEX');
+        updateSensor('gr-sensor-oi', 'oi_flow', '', 'OI Flow');
+        updateSensor('gr-sensor-abs', 'absorption', '', 'Absorption');
+        updateSensor('gr-sensor-vol', 'vol_skew', '', 'Vol Skew');
         updateSensor('gr-sensor-pin', 'pin_cascade', '⏱️', 'Pin Status');
 
         // 3. Stand-Aside Shield Banner
@@ -241,7 +241,7 @@
                     if (data.rejection_reasons && data.rejection_reasons.length > 0) {
                         standAsideText.textContent = 'STAND ASIDE: ' + data.rejection_reasons[0];
                     } else if (data.status_desc) {
-                        standAsideText.textContent = data.status_desc.replace(/🛡️\s*/, '');
+                        standAsideText.textContent = data.status_desc;
                     } else {
                         standAsideText.textContent = 'STAND ASIDE: Market in chop / low confluence. No high-ROI edge. Cash is a position.';
                     }
@@ -386,7 +386,7 @@
             if (oStatus) {
                 if (oOpt.is_active) {
                     const thetaStr = oOpt.theta_burn_15m_str ? ` · Burn: ${oOpt.theta_burn_15m_str}` : '';
-                    oStatus.textContent = `🔥 0DTE Convexity Hero Active${thetaStr}`;
+                    oStatus.textContent = `0DTE Convexity Hero Active${thetaStr}`;
                     oStatus.style.color = '#00e676';
                 } else {
                     oStatus.textContent = 'Outside Runway / High DTE';
@@ -394,6 +394,93 @@
                 }
             }
         }
+
+        // Trigger floating minitab if entry conditions are active
+        if ((status === 'IGNITED' || status === 'ARMED') && pOpt && pOpt.strike) {
+            showBuyerMinitab({
+                action: `${data.direction === 'BULLISH_CE' ? 'CALL BUY (CE)' : 'PUT BUY (PE)'} ${pOpt.strike}`,
+                isCall: data.direction === 'BULLISH_CE',
+                spot: data.spot || 0,
+                regime: data.archetype_name || data.setup_archetype || 'Breakout',
+                entry: pOpt.current_price ?? pOpt.ltp ?? 0,
+                sl: pOpt.stop_loss || ((pOpt.current_price || 100) * 0.8),
+                t1: pOpt.target_1 || ((pOpt.current_price || 100) * 1.35),
+                t2: pOpt.runner_target || ((pOpt.current_price || 100) * 1.70),
+                rocket: (oOpt && oOpt.strike && (oOpt.is_active || (oOpt.current_price >= 12 && oOpt.current_price <= 48))) ? {
+                    action: `${data.direction === 'BULLISH_CE' ? 'CALL BUY' : 'PUT BUY'} ${oOpt.strike} (ROCKET)`,
+                    entry: oOpt.current_price ?? oOpt.ltp ?? 0,
+                    t1: oOpt.target_1 ?? ((oOpt.current_price || 25) * 1.5),
+                    t2: oOpt.runner_target ?? ((oOpt.current_price || 25) * 2.3),
+                    sl: oOpt.stop_loss ?? ((oOpt.current_price || 25) * 0.7)
+                } : null
+            });
+        }
+    }
+
+    let _lastMinitabAction = '';
+    function showBuyerMinitab(info) {
+        if (!info || !info.entry) return;
+        const actionKey = `${info.action}_${info.entry.toFixed(0)}`;
+        let minitab = document.getElementById('fintel-buyer-minitab');
+        if (!minitab) {
+            minitab = document.createElement('div');
+            minitab.id = 'fintel-buyer-minitab';
+            document.body.appendChild(minitab);
+        }
+        
+        // If already showing the exact same setup and user didn't close it, don't re-trigger animation
+        if (_lastMinitabAction === actionKey && minitab.style.display !== 'none') {
+            return;
+        }
+        _lastMinitabAction = actionKey;
+
+        const color = info.isCall ? '#00e676' : '#ff3366';
+        let rocketHtml = '';
+        if (info.rocket && info.rocket.entry > 1.0) {
+            rocketHtml = `
+            <div style="background:rgba(255,213,79,0.1);border:1px dashed #ffd54f66;border-radius:6px;padding:6px 10px;margin-bottom:10px;font-size:11px;display:flex;justify-content:space-between;align-items:center;">
+                <span style="color:#ffd54f;font-weight:800;">🚀 CONVEXITY ROCKET:</span>
+                <span style="color:#fff;font-weight:700;">${info.rocket.action} @ ₹${Number(info.rocket.entry).toFixed(1)}</span>
+                <span style="color:#00e676;font-size:10px;">T1: ₹${Number(info.rocket.t1).toFixed(1)} · T2: ₹${Number(info.rocket.t2).toFixed(1)}</span>
+            </div>`;
+        }
+
+        minitab.style.cssText = `position:fixed;bottom:24px;right:24px;z-index:99999;width:340px;background:rgba(15,19,30,0.96);backdrop-filter:blur(16px);border:1.5px solid ${color};border-radius:12px;padding:16px;box-shadow:0 8px 32px rgba(0,0,0,0.85),0 0 24px ${color}33;font-family:var(--font-sans, sans-serif);animation:slideInMinitab 0.4s cubic-bezier(0.16, 1, 0.3, 1);display:block;`;
+        minitab.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:10px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${color};box-shadow:0 0 10px ${color};"></span>
+                    <span style="font-weight:900;font-size:13px;letter-spacing:0.5px;color:#fff;">MOMENTUM TRIGGER</span>
+                </div>
+                <button onclick="document.getElementById('fintel-buyer-minitab').style.display='none'" style="background:none;border:none;color:#94a3b8;font-size:18px;cursor:pointer;line-height:1;padding:2px 6px;">&times;</button>
+            </div>
+            <div style="background:${color}18;border:1px solid ${color}44;border-radius:8px;padding:10px;margin-bottom:10px;text-align:center;">
+                <div style="font-size:18px;font-weight:900;color:${color};letter-spacing:0.5px;">${info.action}</div>
+                <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">Regime: <strong>${info.regime}</strong> · Spot: <strong>${info.spot}</strong></div>
+            </div>
+            ${rocketHtml}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;font-size:12px;">
+                <div style="background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;border-left:3px solid #00e5ff;">
+                    <div style="color:#94a3b8;font-size:10px;text-transform:uppercase;">Entry Price</div>
+                    <div style="font-weight:800;color:#fff;font-size:15px;margin-top:2px;">₹${Number(info.entry).toFixed(1)}</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;border-left:3px solid #ff3366;">
+                    <div style="color:#94a3b8;font-size:10px;text-transform:uppercase;">Stop Loss (-20%)</div>
+                    <div style="font-weight:800;color:#ff3366;font-size:15px;margin-top:2px;">₹${Number(info.sl).toFixed(1)}</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;border-left:3px solid #00e676;">
+                    <div style="color:#94a3b8;font-size:10px;text-transform:uppercase;">Target 1 (+35%)</div>
+                    <div style="font-weight:800;color:#00e676;font-size:15px;margin-top:2px;">₹${Number(info.t1).toFixed(1)}</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;border-left:3px solid #ffd54f;">
+                    <div style="color:#94a3b8;font-size:10px;text-transform:uppercase;">Target 2 (+70%)</div>
+                    <div style="font-weight:800;color:#ffd54f;font-size:15px;margin-top:2px;">₹${Number(info.t2).toFixed(1)}</div>
+                </div>
+            </div>
+            <div style="background:rgba(0,229,255,0.06);border:1px solid rgba(0,229,255,0.2);border-radius:6px;padding:8px 10px;font-size:10.5px;color:#cbd5e1;line-height:1.45;">
+                <span style="color:#00e5ff;font-weight:800;">⚡ ACTIVE EXIT PLAN:</span> Cut on 2-Bar 9-EMA Momentum Reversal (avg loss ~₹300) or lock +15% after Target 1.
+            </div>
+        `;
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -414,8 +501,8 @@
         if (qualityEl) {
             const q = swing.quality || 'UNKNOWN';
             const colors = { TRENDING: '#00e676', COILED: '#ffd54f', CHOPPY: '#ff5252', UNKNOWN: '#94a3b8' };
-            const icons  = { TRENDING: '🟢', COILED: '🟡', CHOPPY: '🔴', UNKNOWN: '⚪' };
-            qualityEl.textContent = `${icons[q] || '⚪'} ${q}`;
+            
+            qualityEl.textContent = q;
             qualityEl.style.color = colors[q] || '#94a3b8';
             qualityEl.style.borderColor = colors[q] || '#334155';
             qualityEl.style.background = `${colors[q] || '#334155'}22`;
@@ -427,9 +514,9 @@
             const phase = swing.session_phase || '';
             const phaseMap = {
                 OPENING_RANGE: '⏰ Opening Range',
-                MID_TREND:     '📈 Mid Trend',
-                EXPIRY_HEAT:   '🔥 Expiry Heat',
-                LATE:          '🌙 Late Session'
+                MID_TREND:     'Mid Trend',
+                EXPIRY_HEAT:   'Expiry Heat',
+                LATE:          'Late Session'
             };
             phaseEl.textContent = phaseMap[phase] || phase;
         }
@@ -458,8 +545,8 @@
             if (oiVel.available) {
                 const violent = (oiVel.violently_unwinding || []).length;
                 oiEl.textContent = violent > 0
-                    ? `🚨 VIOLENT UNWIND (${violent} strikes)`
-                    : oiVel.has_capitulation ? '⚠️ Capitulation detected' : '✅ OI stable';
+                    ? `VIOLENT UNWIND (${violent} strikes)`
+                    : oiVel.has_capitulation ? 'Capitulation detected' : 'OI stable';
                 oiEl.style.color = violent > 0 ? '#ff5252' : oiVel.has_capitulation ? '#ffd54f' : '#00e676';
             } else {
                 oiEl.textContent = 'OI velocity: warming up…';
@@ -485,7 +572,7 @@
                 const dir    = entry.direction || 'NEUTRAL';
                 const dirEl  = document.getElementById('ids-entry-direction');
                 if (dirEl) {
-                    dirEl.textContent = dir === 'BULLISH' ? '🟢 BULLISH CE BUY' : '🔴 BEARISH PE BUY';
+                    dirEl.textContent = dir === 'BULLISH' ? 'BULLISH CE BUY' : 'BEARISH PE BUY';
                     dirEl.style.color = dir === 'BULLISH' ? '#00e676' : '#ff5252';
                 }
 
@@ -510,10 +597,23 @@
                 if (otmEl && entry.otm_rocket) {
                     const r = entry.otm_rocket;
                     otmEl.style.display = 'block';
-                    otmEl.innerHTML = `🚀 OTM Gamma Rocket: ${r.strike || '–'} ${r.type || ''} @ ₹${(r.current_price || 0).toFixed(0)} → ₹${(r.target_premium || 0).toFixed(0)}`;
+                    otmEl.innerHTML = `OTM Gamma Rocket: ${r.strike || '–'} ${r.type || ''} @ ₹${(r.current_price || 0).toFixed(0)} → ₹${(r.target_premium || 0).toFixed(0)}`;
                 } else if (otmEl) {
                     otmEl.style.display = 'none';
                 }
+
+                // Trigger floating minitab for intraday entry
+                const estPrice = (entry.otm_rocket && entry.otm_rocket.current_price) || 120.0;
+                showBuyerMinitab({
+                    action: `${dir === 'BULLISH' ? 'CALL BUY (CE)' : 'PUT BUY (PE)'} ${entry.option_strike}`,
+                    isCall: dir === 'BULLISH',
+                    spot: data.spot || 0,
+                    regime: swing.quality || 'Momentum Breakout',
+                    entry: estPrice,
+                    sl: estPrice * 0.80,
+                    t1: estPrice * 1.35,
+                    t2: estPrice * 1.70
+                });
             } else {
                 entryPanel.style.display = 'none';
             }

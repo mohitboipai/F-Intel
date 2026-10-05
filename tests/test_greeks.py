@@ -71,5 +71,63 @@ class TestGreeksEngine(unittest.TestCase):
         pe_0 = zero_q_engine.calculate_all_greeks(S, K, T_days, iv, np.array(['PE']))
         self.assertAlmostEqual(ce_0.iloc[0]['delta'] - pe_0.iloc[0]['delta'], 1.0, places=6)
 
+    def test_analytical_vanna_charm_vomma(self):
+        """
+        Verify OptionAnalytics Vanna, Charm, and Vomma against pure analytical Black-Scholes benchmarks.
+        """
+        from OptionAnalytics import OptionAnalytics
+        from scipy.stats import norm
+        
+        S = 24500.0
+        K = 24600.0
+        T = 30.0 / 365.0
+        r = 0.051274
+        q = 0.0122
+        sigma = 0.15
+        
+        # Analytical formulation
+        sqrt_T = np.sqrt(T)
+        d1 = (np.log(S / K) + (r - q + 0.5 * sigma ** 2) * T) / (sigma * sqrt_T)
+        d2 = d1 - sigma * sqrt_T
+        eq_T = np.exp(-q * T)
+        phi_d1 = norm.pdf(d1)
+        
+        expected_vanna = -eq_T * phi_d1 * (d2 / sigma)
+        
+        denom_charm = 2.0 * T * sigma * sqrt_T
+        charm_term2 = eq_T * phi_d1 * (2.0 * (r - q) * T - d2 * sigma * sqrt_T) / denom_charm
+        expected_charm_ce = (q * eq_T * norm.cdf(d1) - charm_term2) / 365.0
+        expected_charm_pe = (-q * eq_T * norm.cdf(-d1) - charm_term2) / 365.0
+        
+        expected_vomma = S * eq_T * phi_d1 * sqrt_T * (d1 * d2 / sigma)
+        
+        calc_vanna = OptionAnalytics.calculate_vanna(S, K, T, r, q, sigma)
+        calc_charm_ce = OptionAnalytics.calculate_charm(S, K, T, r, q, sigma, option_type='CE')
+        calc_charm_pe = OptionAnalytics.calculate_charm(S, K, T, r, q, sigma, option_type='PE')
+        calc_vomma = OptionAnalytics.calculate_vomma(S, K, T, r, q, sigma)
+        
+        self.assertAlmostEqual(calc_vanna, expected_vanna, places=6)
+        self.assertAlmostEqual(calc_charm_ce, expected_charm_ce, places=7)
+        self.assertAlmostEqual(calc_charm_pe, expected_charm_pe, places=7)
+        self.assertAlmostEqual(calc_vomma, expected_vomma, places=4)
+
+    def test_greeks_edge_cases(self):
+        """
+        Verify mathematical safety under extreme edge cases (T <= 1e-5, sigma <= 1e-4, zero price).
+        """
+        from OptionAnalytics import OptionAnalytics
+        
+        # Zero/negative T
+        self.assertEqual(OptionAnalytics.calculate_vanna(24500, 24500, 0.0, 0.05, 0.01, 0.15), 0.0)
+        self.assertEqual(OptionAnalytics.calculate_charm(24500, 24500, 1e-6, 0.05, 0.01, 0.15), 0.0)
+        self.assertEqual(OptionAnalytics.calculate_vomma(24500, 24500, -0.01, 0.05, 0.01, 0.15), 0.0)
+        
+        # Zero/negative sigma
+        self.assertEqual(OptionAnalytics.calculate_vanna(24500, 24500, 0.1, 0.05, 0.01, 0.0), 0.0)
+        self.assertEqual(OptionAnalytics.calculate_charm(24500, 24500, 0.1, 0.05, 0.01, 1e-5), 0.0)
+        self.assertEqual(OptionAnalytics.calculate_vomma(24500, 24500, 0.1, 0.05, 0.01, -0.1), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
+

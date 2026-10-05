@@ -99,15 +99,21 @@ class SharedDataCache:
                     return
 
             oi_map = {}
-            for _, row in chain_df[['strike', 'type', 'oi']].iterrows():
+            price_map = {}
+            has_price = 'price' in chain_df.columns or 'ltp' in chain_df.columns
+            p_col = 'price' if 'price' in chain_df.columns else ('ltp' if 'ltp' in chain_df.columns else None)
+            for _, row in chain_df.iterrows():
                 key = (float(row['strike']), str(row['type']))
                 oi_map[key] = int(row.get('oi', 0) or 0)
+                if p_col:
+                    price_map[key] = float(row.get(p_col, 0.0) or 0.0)
             time_str = datetime.now().strftime('%H:%M:%S')
             self._oi_ring.append({
                 'ts': now_ts,
                 'time_str': time_str,
                 'spot': spot_val,
-                'oi_map': oi_map
+                'oi_map': oi_map,
+                'price_map': price_map
             })
         except Exception:
             pass

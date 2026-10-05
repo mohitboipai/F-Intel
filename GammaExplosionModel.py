@@ -21,6 +21,8 @@ Called from VolatilityAnalyzer menu option 6.
 import sys
 import os
 import time
+import collections
+import logging
 import numpy as np
 import pandas as pd
 from datetime import datetime
@@ -46,11 +48,12 @@ class GammaExplosionModel:
 
         self.analytics   = OptionAnalytics()
         self.symbol      = "NSE:NIFTY50-INDEX"
-        self.spot_price  = 0
-        self.expiry_date = None
+        self.spot_price: float = 0.0
+        self.expiry_date: str | None = None
 
         # Rolling memory for OI surge detection
         self._prev_oi_snapshot = {}   # {strike_type: OI}
+        self._oi_snapshots_history = collections.deque(maxlen=5)
         self._prev_skew        = None
         self._gex_history      = []   # [(timestamp, net_gex, concentration)]
 
@@ -67,12 +70,23 @@ class GammaExplosionModel:
     # ──────────────────────────────────────────────────────────────────────────
 
     def _authenticate(self):
+        from dotenv import load_dotenv
+        load_dotenv()
+        app_id = os.getenv("FYERS_APP_ID")
+        secret_id = os.getenv("FYERS_SECRET_ID")
+        redirect_uri = os.getenv("FYERS_REDIRECT_URI", "http://127.0.0.1:3000/callback")
 
+        if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("CI"):
+            return None
 
-        from fyers_auth_manager import get_fyers_instance
+        if not app_id or not secret_id:
+            return None
 
-
-        return get_fyers_instance()
+        try:
+            auth = FyersAuthenticator(app_id, secret_id, redirect_uri)
+            return auth.get_fyers_instance()
+        except Exception:
+            return None
 
     def _get_spot(self):
         if not self.fyers:
@@ -206,8 +220,7 @@ class GammaExplosionModel:
           - gex_acceleration (local historical delta)
         """
         try:
-            from GEXEngine import GEXEngine
-            res = GEXEngine.compute_gex(df, spot, T, lot_size=self.LOT_SIZE)
+            res = self.analytics.compute_gex(df, spot, T, lot_size=self.LOT_SIZE)
             profile = res['profile']
             net_gex = res['net_gex']
             concentration = res['atm_concentration']
@@ -235,7 +248,7 @@ class GammaExplosionModel:
 
     def _compute_oi_surge(self, df, spot):
         """
-        Compare current ATM OI to previous snapshot.
+        Compare current ATM OI to rolling median of previous snapshots.
         Returns dict with surge stats and call/put build bias.
         """
         # Build current snapshot (ATM ± 5 strikes)
@@ -247,27 +260,34 @@ class GammaExplosionModel:
             key = f"{row['strike']}_{row['type']}"
             current_snap[key] = row['oi']
 
-        if not self._prev_oi_snapshot:
+        if not hasattr(self, '_oi_snapshots_history'):
+            self._oi_snapshots_history = collections.deque(maxlen=5)
+
+        if not self._oi_snapshots_history:
+            self._oi_snapshots_history.append(current_snap)
             self._prev_oi_snapshot = current_snap
             return {
                 'max_surge_pct': 0, 'call_build': 0, 'put_build': 0,
                 'bias': 0, 'surge_strike': 0, 'first_cycle': True
             }
 
-        # Compute changes
+        # Compute changes relative to rolling median across history snapshots
         surges = {}
         call_delta = put_delta = 0
 
         for key, cur_oi in current_snap.items():
-            prev_oi = self._prev_oi_snapshot.get(key, cur_oi)
-            if prev_oi is not None and prev_oi > 0:
-                pct = (cur_oi - prev_oi) / prev_oi * 100
+            past_vals = [s[key] for s in self._oi_snapshots_history if key in s]
+            median_oi = float(np.median(past_vals)) if past_vals else float(cur_oi)
+            if median_oi > 0:
+                pct = (cur_oi - median_oi) / median_oi * 100.0
                 surges[key] = pct
+                delta = cur_oi - median_oi
                 if '_CE' in key:
-                    call_delta += max(0, cur_oi - prev_oi)
+                    call_delta += max(0.0, delta)
                 else:
-                    put_delta += max(0, cur_oi - prev_oi)
+                    put_delta += max(0.0, delta)
 
+        self._oi_snapshots_history.append(current_snap)
         self._prev_oi_snapshot = current_snap
 
         max_surge_key = max(surges, key=lambda x: abs(surges[x])) if surges else ''
@@ -291,7 +311,7 @@ class GammaExplosionModel:
     # ──────────────────────────────────────────────────────────────────────────
 
     def _compute_iv_rv(self, df, spot, T):
-        """Compute ATM IV and compare to RV baseline."""
+        """Compute ATM IV and compare to RV baseline with surface/smile fallback."""
         df = df.copy()
         df['dist'] = abs(df['strike'] - spot)
         atm_row = df.loc[df['dist'].idxmin()]
@@ -306,7 +326,34 @@ class GammaExplosionModel:
                     atm_row['type']
                 )
             except Exception:
-                iv = 15.0
+                iv = 0.0
+
+            # If BSM inversion also fails, attempt SVI / Heston surface interpolation
+            if iv <= 0.0 or iv > 200.0:
+                heston_params = None
+                try:
+                    from SharedDataCache import SharedDataCache
+                    # Check if SharedDataCache has calibrated params
+                except Exception:
+                    pass
+
+                k = np.log(max(atm_row['strike'], 1.0) / max(spot, 1.0))
+                try:
+                    import config as _cfg
+                    flat_base = float(_cfg.get("iv_fallback_flat", 0.15)) * 100.0
+                except Exception:
+                    flat_base = 15.0
+
+                if heston_params and 'v0' in heston_params and heston_params['v0'] > 0:
+                    heston_base_iv = np.sqrt(heston_params['v0']) * 100.0
+                    iv = float(np.clip(heston_base_iv - 10.0 * k + 20.0 * (k ** 2), 5.0, 150.0))
+                else:
+                    logger = logging.getLogger("GammaExplosionModel")
+                    logger.warning(
+                        "ATM IV feed missing/invalid (strike %.0f) and no surface fit available. Falling back to flat IV %.2f%%.",
+                        atm_row['strike'], flat_base
+                    )
+                    iv = flat_base
 
         rv5  = self._rv_5d
         rv20 = self._rv_20d
@@ -556,6 +603,57 @@ class GammaExplosionModel:
             "score_breakdown": score_res.get('breakdown', {})
         }
 
+    def compute_signal(self, expiry: str | None = None, df: pd.DataFrame | None = None, spot: float | None = None) -> dict:
+        """
+        Pure, non-interactive, importable signal computation.
+        Fetches live spot and option chain if not provided, computes all signals
+        (GEX profile, OI surge, IV-RV, Skew velocity, composite score), updates
+        internal memory/state, and returns the complete signal dictionary.
+        Does NOT block on user input or print to console.
+        """
+        if expiry:
+            self.expiry_date = expiry
+
+        if spot is not None and spot > 0:
+            self.spot_price = spot
+        else:
+            self._get_spot()
+
+        cur_spot = self.spot_price
+        if cur_spot <= 0:
+            return {
+                'ok': False,
+                'error': 'Spot price unavailable',
+                'composite_score': 0.0,
+                'direction': 'NEUTRAL',
+                'status': 'ERROR'
+            }
+
+        if df is not None and not df.empty:
+            chain_df = df
+        else:
+            chain_df = self._get_chain()
+
+        if chain_df is None or chain_df.empty:
+            return {
+                'ok': False,
+                'error': 'Option chain empty',
+                'composite_score': 0.0,
+                'direction': 'NEUTRAL',
+                'status': 'ERROR'
+            }
+
+        exp_target = self.expiry_date or datetime.now().strftime("%Y-%m-%d")
+        T = self.analytics.get_time_to_expiry(exp_target)
+        if T < 0.001:
+            T = 0.001
+
+        res = self.analyze(chain_df, cur_spot, T)
+        res['ok'] = True
+        res['spot'] = cur_spot
+        res['expiry'] = exp_target
+        return res
+
     def run(self):
         print("\n" + "═" * 70)
         print("  GAMMA EXPLOSION MONITOR")
@@ -618,23 +716,13 @@ class GammaExplosionModel:
             cycle = 0
             while True:
                 cycle += 1
-                self._get_spot()
-                spot = self.spot_price
-
-                # Refresh chain
-                df = self._get_chain()
-                if df.empty:
-                    print("No chain data. Retrying in 10s...")
+                res = self.compute_signal(self.expiry_date)
+                if not res.get('ok', True) or 'error' in res:
+                    print(f"Signal computation issue: {res.get('error', 'Retrying in 10s...')}")
                     time.sleep(10)
                     continue
 
-                # Recompute T (DTE shrinks)
-                T = self.analytics.get_time_to_expiry(exp)
-                if T < 0.001: T = 0.001
-
-                # ── Compute all signals ────────────────────────────────────
-                res = self.analyze(df, spot, T)
-
+                spot = res['spot']
                 net_gex = res['net_gex']
                 flip_point = res['gex_flip_point']
                 concentration = res['concentration']

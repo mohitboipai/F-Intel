@@ -14,7 +14,9 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Tuple
+from typing import List, Optional, Dict, Tuple, Any
+import time
+import uuid
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
@@ -137,6 +139,14 @@ class OptionLeg:
         return 1 if self.action == 'BUY' else -1
 
     @property
+    def qty(self) -> int:
+        return self.lots
+
+    @property
+    def option_type(self) -> str:
+        return self.opt_type
+
+    @property
     def premium_received(self) -> float:
         """Net cash received (+) or paid (-) per unit."""
         return -self.direction * self.entry_price
@@ -181,11 +191,14 @@ class Strategy:
     Works on per-unit (1 lot) quantities unless lots > 1.
     """
 
-    def __init__(self, name: str, legs: List[OptionLeg], strategy_type: str = 'CREDIT'):
+    def __init__(self, name: str, legs: List[OptionLeg], strategy_type: str = 'CREDIT', id: Optional[str] = None, spot: float = 0.0):
         self.name          = name
         self.legs          = legs
         self.strategy_type = strategy_type   # 'CREDIT' or 'DEBIT'
         self.score         = 0               # set externally by scoring logic
+        self.spot          = spot
+        self.id            = id if id is not None else f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+
 
     # ── Premium ──────────────────────────────────────────
     @property
@@ -201,8 +214,17 @@ class Strategy:
     def payoff_at_expiry(self, spot_range: np.ndarray) -> np.ndarray:
         return np.array([sum(l.pnl_at_expiry(s) for l in self.legs) for s in spot_range])
 
+    def payoff_at_expiry_lots(self, spot_range: np.ndarray, lot_size: int = NIFTY_LOT) -> np.ndarray:
+        """Returns total Rupee P&L at expiry multiplied by contract lots and lot_size."""
+        return np.array([sum(l.pnl_at_expiry(s) * l.lots * lot_size for l in self.legs) for s in spot_range])
+
     def payoff_now_bsm(self, spot_range: np.ndarray, T: float, r: float = RISK_FREE) -> np.ndarray:
         return np.array([sum(l.pnl_now_bsm(s, T, r) for l in self.legs) for s in spot_range])
+
+    def payoff_now_bsm_lots(self, spot_range: np.ndarray, T: float, r: float = RISK_FREE, lot_size: int = NIFTY_LOT) -> np.ndarray:
+        """Returns total theoretical Rupee MTM P&L multiplied by contract lots and lot_size."""
+        return np.array([sum(l.pnl_now_bsm(s, T, r) * l.lots * lot_size for l in self.legs) for s in spot_range])
+
 
     # ── Greeks ───────────────────────────────────────────
     def net_greeks(self, spot: float, T: float, r: float = RISK_FREE) -> Dict:
@@ -245,6 +267,14 @@ class Strategy:
         # Check for unbounded profit on downside (if it goes to 0 it's technically bounded by 0, but usually we don't call it 'Unlimited' on downside because stock can't go below 0. We'll return max.)
         return float(np.max(pnl))
 
+    def max_profit_lots(self, spot_range: np.ndarray, lot_size: int = NIFTY_LOT) -> float:
+        """Returns total Rupee max profit or float('inf')."""
+        pnl = self.payoff_at_expiry_lots(spot_range, lot_size)
+        slope_up = pnl[-1] - pnl[-2]
+        if slope_up > 0.01:
+            return float('inf')
+        return float(np.max(pnl))
+
     def max_loss(self, spot_range: np.ndarray) -> float:
         pnl = self.payoff_at_expiry(spot_range)
         
@@ -253,6 +283,17 @@ class Strategy:
         if slope_up < -0.01:
             return float('-inf')
             
+        return float(np.min(pnl))
+
+    def max_loss_lots(self, spot_range: np.ndarray, lot_size: int = NIFTY_LOT) -> float:
+        """Returns total Rupee max loss or float('-inf')."""
+        pnl = self.payoff_at_expiry_lots(spot_range, lot_size)
+        slope_up = pnl[-1] - pnl[-2]
+        if slope_up < -0.01:
+            return float('-inf')
+        slope_down = pnl[1] - pnl[0]
+        if slope_down > 0.01:
+            return float('-inf')
         return float(np.min(pnl))
 
     def pop(self, spot: float, T: float, sigma: float,
@@ -291,8 +332,10 @@ class Strategy:
 
     def to_dict(self) -> dict:
         return {
+            'id': self.id,
             'name': self.name, 'type': self.strategy_type,
             'premium': self.net_premium, 'score': self.score,
+            'spot': getattr(self, 'spot', 0.0),
             'reasoning': '',
             'legs': [l.to_dict() for l in self.legs]
         }
@@ -417,6 +460,9 @@ class StrategyBuilder:
     @staticmethod
     def _chain_price(df_chain, strike: float, opt_type: str,
                      fallback: float = 1.0) -> float:
+        # TODO (Phase 4/5): _chain_price currently uses last-traded price (LTP) with no bid-ask
+        # or slippage model. Before real execution sizing, implement mid vs. worst-case execution pricing
+        # (ask for buys, bid for sells + slippage buffer).
         if df_chain is None or df_chain.empty:
             return fallback
         row = df_chain[(df_chain['strike'] == strike) & (df_chain['type'] == opt_type)]
@@ -893,9 +939,13 @@ def build_strategy_card_html(strategy: Strategy, spot: float, T: float,
                    if strategy.net_premium > 0 else
                    f'-₹{abs(strategy.net_premium * NIFTY_LOT):.0f} debit')
 
+    if not payload_json:
+        import json
+        payload_json = json.dumps(strategy.to_dict()).replace('"', '&quot;')
+
     return f'''
     <div style="background:#12122a;border:1px solid #2a2a4a;border-radius:10px;
-                padding:14px;margin-bottom:14px;" id="strat-{hash(strategy.name) % 10000}">
+                padding:14px;margin-bottom:14px;" id="strat-{strategy.id}">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
             <div>
                 <span style="font-size:16px;font-weight:800;color:{ACCENT};">{strategy.name}</span>
@@ -906,8 +956,8 @@ def build_strategy_card_html(strategy: Strategy, spot: float, T: float,
             <div style="display:flex;gap:8px;align-items:center;">
                 <span style="font-size:13px;color:{"#66bb6a" if "credit" in prem_txt else "#ff7043"};font-weight:700;">{prem_txt}</span>
                 <button onclick="trackStrategy('{payload_json}')"
-                        style="background:{GREEN};color:#000;border:none;padding:5px 14px;
-                               border-radius:6px;font-weight:700;cursor:pointer;font-size:11px;">
+                         style="background:{GREEN};color:#000;border:none;padding:5px 14px;
+                                border-radius:6px;font-weight:700;cursor:pointer;font-size:11px;">
                     Track Live
                 </button>
             </div>
@@ -921,3 +971,124 @@ def build_strategy_card_html(strategy: Strategy, spot: float, T: float,
             <div style="margin-top:8px;">{greek_html}</div>
         </details>
     </div>'''
+
+
+# ──────────────────────────────────────────────────────────────
+# RiskCheck — Margin & Exposure pre-execution gate
+# ──────────────────────────────────────────────────────────────
+class RiskCheck:
+    """
+    Margin and exposure pre-check utility for option strategies.
+    Provides rule-of-thumb NSE/SEBI SPAN & Exposure margin estimates
+    before order placement or account allocation.
+    """
+
+    @staticmethod
+    def estimate_margin(strategy: Strategy, lots: int = 1, spot: float = 0.0) -> dict:
+        """
+        Estimates required margin for an option strategy.
+
+        Rules:
+        - Pure Buyer (all legs are BUY):
+          Margin required = net debit (premium paid) * lots.
+        - Defined-risk Spreads (Credit Spread, Iron Condor, Iron Butterfly):
+          Margin required = (max strike difference - net credit received) * total_qty
+          Plus a safety buffer of 5%.
+        - Naked Short Option(s) / Straddle / Strangle:
+          Estimated SPAN (~9% of notional) + Exposure (~3% of notional) = ~12% of notional per short leg.
+        """
+        lot_size = strategy.lot_size if getattr(strategy, 'lot_size', None) else NIFTY_LOT
+        ref_spot = spot or strategy.spot
+        if ref_spot <= 0:
+            ref_spot = strategy.legs[0].strike if strategy.legs else 22000.0
+
+        total_qty = lot_size * lots
+        buy_legs = [l for l in strategy.legs if l.action.upper() == 'BUY']
+        sell_legs = [l for l in strategy.legs if l.action.upper() == 'SELL']
+
+        # 1. Pure buyer (no sell legs)
+        if not sell_legs:
+            total_premium = sum(l.entry_price * l.lots for l in buy_legs) * lot_size * lots
+            return {
+                'span_estimate': 0.0,
+                'exposure_estimate': 0.0,
+                'premium_required': round(total_premium, 2),
+                'total_margin_required': round(total_premium, 2),
+                'is_estimated': False,
+                'breakdown': f'Pure Buyer: Premium required ₹{total_premium:,.2f} for {lots} lots'
+            }
+
+        # 2. Defined-risk spreads
+        is_hedged_spread = False
+        spread_risks = []
+        if len(sell_legs) > 0 and len(buy_legs) > 0:
+            ce_sells = [l for l in sell_legs if l.option_type.upper() == 'CE']
+            ce_buys = [l for l in buy_legs if l.option_type.upper() == 'CE']
+            pe_sells = [l for l in sell_legs if l.option_type.upper() == 'PE']
+            pe_buys = [l for l in buy_legs if l.option_type.upper() == 'PE']
+
+            if len(ce_sells) == 1 and len(ce_buys) == 1:
+                strike_diff = abs(ce_buys[0].strike - ce_sells[0].strike)
+                net_cred = max(0.0, ce_sells[0].entry_price - ce_buys[0].entry_price)
+                spread_risks.append((strike_diff - net_cred) * total_qty)
+
+            if len(pe_sells) == 1 and len(pe_buys) == 1:
+                strike_diff = abs(pe_buys[0].strike - pe_sells[0].strike)
+                net_cred = max(0.0, pe_sells[0].entry_price - pe_buys[0].entry_price)
+                spread_risks.append((strike_diff - net_cred) * total_qty)
+
+            if spread_risks and len(spread_risks) == (len(ce_sells) + len(pe_sells)):
+                is_hedged_spread = True
+
+        if is_hedged_spread and spread_risks:
+            max_spread_risk = max(spread_risks)
+            buffer_margin = max_spread_risk * 1.05
+            span_est = max_spread_risk * 0.80
+            exposure_est = max_spread_risk * 0.25
+            return {
+                'span_estimate': round(span_est, 2),
+                'exposure_estimate': round(exposure_est, 2),
+                'premium_required': 0.0,
+                'total_margin_required': round(buffer_margin, 2),
+                'is_estimated': True,
+                'breakdown': f'Defined-risk spread margin with 5% safety buffer for {lots} lots'
+            }
+
+        # 3. Naked Short Option(s) / Straddle / Strangle
+        notional_per_lot = ref_spot * lot_size
+        num_short_legs = len(sell_legs)
+        span_per_leg = notional_per_lot * 0.09 * lots
+        exposure_per_leg = notional_per_lot * 0.03 * lots
+        total_margin = (span_per_leg + exposure_per_leg) * num_short_legs
+
+        return {
+            'span_estimate': round(span_per_leg * num_short_legs, 2),
+            'exposure_estimate': round(exposure_per_leg * num_short_legs, 2),
+            'premium_required': 0.0,
+            'total_margin_required': round(total_margin, 2),
+            'is_estimated': True,
+            'breakdown': f'Estimated SPAN (~9%) + Exposure (~3%) per short leg for {lots} lots'
+        }
+
+    @staticmethod
+    def can_afford(strategy: Strategy, lots: int, capital: float, spot: float = 0.0) -> Tuple[bool, float, str]:
+        """
+        Validates whether account capital satisfies the estimated margin requirement.
+
+        Parameters:
+            strategy : Strategy instance
+            lots     : int, desired number of lots
+            capital  : float, available account cash/collateral capital
+            spot     : float, current spot price
+
+        Returns:
+            Tuple[bool, float, str]: (can_afford, margin_required, explanation_string)
+        """
+        est = RiskCheck.estimate_margin(strategy, lots, spot)
+        req = est['total_margin_required']
+        if capital >= req:
+            return True, req, f"Affordable: Capital ₹{capital:,.2f} >= Required ₹{req:,.2f} ({est['breakdown']})"
+        else:
+            deficit = req - capital
+            return False, req, f"Insufficient Capital: Deficit of ₹{deficit:,.2f} (Capital ₹{capital:,.2f} < Required ₹{req:,.2f})"
+

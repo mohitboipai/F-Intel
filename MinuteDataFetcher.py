@@ -112,7 +112,7 @@ class MinuteDataFetcher:
             # Filter to market hours
             df = df.between_time(MARKET_OPEN, MARKET_CLOSE)
 
-            return df[['open', 'high', 'low', 'close', 'volume']]
+            return pd.DataFrame(df[['open', 'high', 'low', 'close', 'volume']])
 
         except Exception as exc:
             print(f'[MinuteDataFetcher] Chunk fetch error: {exc}')
@@ -172,13 +172,37 @@ class MinuteDataFetcher:
                 print(f'  [Minute] Loading from cache: {parquet_path}')
                 cached = self._load_parquet(year)
                 if cached is not None and not cached.empty:
-                    # Slice to requested range
+                    first_cached_dt = cached.index.min().to_pydatetime()
+                    last_cached_dt = cached.index.max().to_pydatetime()
+
+                    # Fetch missing head if requested range starts earlier than cache
+                    if first_cached_dt > yr_start + timedelta(days=4):
+                        fetch_head_end = first_cached_dt - timedelta(minutes=1)
+                        print(f'  [Minute] Cache starts late at {first_cached_dt.date()}, fetching missing head {yr_start.date()} → {fetch_head_end.date()} …')
+                        head_bars = self._fetch_range(yr_start, fetch_head_end)
+                        if not head_bars.empty:
+                            combined = pd.DataFrame(pd.concat([head_bars, cached]).sort_index())
+                            dup_mask = np.logical_not(combined.index.duplicated(keep='first'))
+                            combined = pd.DataFrame(combined[dup_mask])
+                            self._save_parquet(combined, year)
+                            cached = combined
+
+                    # Fetch missing tail if requested range ends later than cache
+                    if last_cached_dt < yr_end - timedelta(days=3):
+                        fetch_tail_start = last_cached_dt + timedelta(minutes=1)
+                        print(f'  [Minute] Cache ends early at {last_cached_dt.date()}, fetching missing tail {fetch_tail_start.date()} → {yr_end.date()} …')
+                        tail_bars = self._fetch_range(fetch_tail_start, yr_end)
+                        if not tail_bars.empty:
+                            combined = pd.DataFrame(pd.concat([cached, tail_bars]).sort_index())
+                            dup_mask = np.logical_not(combined.index.duplicated(keep='first'))
+                            combined = pd.DataFrame(combined[dup_mask])
+                            self._save_parquet(combined, year)
+                            cached = combined
+
                     mask = (cached.index >= pd.Timestamp(yr_start)) & \
                            (cached.index <= pd.Timestamp(yr_end) + timedelta(hours=16))
-                    slice_df = cached[mask]
-                    if not slice_df.empty:
-                        frames.append(slice_df)
-                        continue
+                    frames.append(cached[mask])
+                    continue
 
             # Need to fetch
             year_df = self._fetch_range(yr_start, yr_end)

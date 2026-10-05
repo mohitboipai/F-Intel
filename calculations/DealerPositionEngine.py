@@ -164,6 +164,8 @@ class DealerPositionEngine:
         
         # If 1 Day Passes: Dealer delta changes by +Charm. Dealer must SELL Charm shares to flatten.
         hedge_1_day_pass = -net_charm
+        charm_lots_per_hour = (-net_charm / lot_div) / 6.25  # 6.25 trading hours per Indian market day
+        vanna_lots_per_iv_point = (-net_vanna / lot_div) * 0.01
 
         return {
             'net_delta_exposure': float(net_dex),
@@ -173,11 +175,16 @@ class DealerPositionEngine:
             'net_gamma_lots_50pt': float(net_gex_lots_50pt),
             'net_vanna_exposure': float(net_vanna),
             'net_charm_exposure': float(net_charm),
+            'charm_lots_per_hour': round(float(charm_lots_per_hour), 1),
+            'vanna_lots_per_iv_point': round(float(vanna_lots_per_iv_point), 1),
+            'charm_bias': "AFTERNOON_PASSIVE_SELLING" if charm_lots_per_hour < -50 else ("AFTERNOON_PASSIVE_BUYING" if charm_lots_per_hour > 50 else "NEUTRAL_TIME_DECAY"),
             'projected_hedging': {
                 'buy_shares_if_spot_up_1pct': float(hedge_spot_up_1pct),
                 'buy_lots_if_spot_up_50pt': float(hedge_spot_up_50pt_lots),
                 'buy_shares_if_iv_up_1pct': float(hedge_iv_up_1pct),
-                'buy_shares_if_1_day_passes': float(hedge_1_day_pass)
+                'buy_shares_if_1_day_passes': float(hedge_1_day_pass),
+                'charm_lots_per_hour': round(float(charm_lots_per_hour), 1),
+                'vanna_lots_per_iv_point': round(float(vanna_lots_per_iv_point), 1)
             },
             'strike_profile': {
                 'dex': df.groupby('strike')['dex'].sum(),

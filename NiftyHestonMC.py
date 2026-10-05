@@ -45,67 +45,126 @@ class HestonMath:
         return np.exp(C + D*v0 + complex(0,1)*u*np.log(S0))
 
     @staticmethod
-    def price_vanilla_call(S0, K, T, r, kappa, theta, v0, rho, xi):
+    def price_vanilla_call(S0, K, T, r, kappa, theta, v0, rho, xi,
+                           integration_limit: float = 200.0) -> float:
         """
-        Price European Call using Heston Semi-Analytical Formula (Fourier Transform)
-        Much faster than MC for calibration.
+        Price a European call under the Heston (1993) model using the
+        Lewis (2001) log-strip Fourier formula:
+
+            C = S0 - (K * exp(-r*T) / pi)
+                * Integral_0^inf  Re[ exp(-i*u*k) * phi(u - i/2) / (u^2 + 1/4) ] du
+
+        where k = log(F/K), F = S0*exp(r*T) (forward), and phi is the
+        Heston characteristic function evaluated at the *risk-neutral* measure.
+
+        This avoids the u=0 singularity present in the Carr-Madan/Gil-Pelaez
+        form and converges well with a single quadrature call.
+
+        Parameters
+        ----------
+        S0, K   : spot and strike
+        T       : time to expiry in years
+        r       : risk-free rate (continuous, annualised)
+        kappa   : mean-reversion speed of variance
+        theta   : long-run variance (LRV = sqrt(theta) is long-run vol)
+        v0      : initial variance
+        rho     : spot/vol correlation (typically negative for equity)
+        xi      : vol-of-vol (sigma in Heston notation)
+        integration_limit : upper bound for numerical quadrature (default 200)
+
+        Returns
+        -------
+        float : call option price (≥ intrinsic value, ≥ 0)
         """
-        # Heston Call Price = S0 * P1 - K * e^(-rT) * P2
-        
-        def integrand(phi, u, j_num):
-            # Integrands for P1 (j_num=1) and P2 (j_num=2)
-            # Based on Gil-Pelaez formula
-            F = HestonMath.heston_char_func(u - complex(0,1) if j_num==1 else u, S0, K, T, r, kappa, theta, v0, rho, xi)
-            if j_num == 1:
-                # Adjust for change of measure if needed, usually implemented as:
-                # phi(u-i) / (S0 * exp(rT)) for P1
-                # But calculating direct probabilities Pj:
-                # Pj = 0.5 + 1/pi * integral( Real( exp(-i*u*lnK) * phi_j(u) / (i*u) ) du )
-                pass 
-                
-            # Alternative implementation (Standard Heston 93):
-            # P1: u shifted by -i. Denom term differences.
-            pass
-            return 0 # Placeholder for complex logic, using easier library approach if available? 
-            # Actually implementing full integration from scratch is error prone in one shot.
-            # Simplified approach: Use existing library or robustness check.
-            pass
+        if T <= 0 or S0 <= 0 or K <= 0:
+            return max(S0 - K * np.exp(-r * T), 0.0)
 
-        # Let's use a simpler implementation: "Lewis (2001)" formulation is often cleaner.
-        # Price = S0 - K*exp(-rT)/pi * Integral[0, inf] ( Real( exp(-iu*k) * phi(u - i/2) ... ) )
-        # To avoid bugs in integration integration implementation during "One Shot", 
-        # I will use a simplified objective for calibration if integration fails:
-        # Just use MC with low N for calibration? Too slow.
-        # I will implement the standard Heston Price formula carefully.
-        
-        limit = 100 # Integration limit
-        
-        def P(u, k, j_num):
-             # Characteristic functions for P1 and P2
-             # phi_1(u) = phi_hst(u - i, ...) / (S0 * exp(rT))
-             # phi_2(u) = phi_hst(u, ...)
-             
-             # But let's use the explicit probability formula
-             i = complex(0, 1)
-             
-             if j_num == 1:
-                 # Calculate phi(u - i)
-                 val = HestonMath.heston_char_func(u - i, S0, K, T, r, kappa, theta, v0, rho, xi)
-                 # Normalize
-                 val = val / (S0 * np.exp(r*T))
-             else:
-                 val = HestonMath.heston_char_func(u, S0, K, T, r, kappa, theta, v0, rho, xi)
-                 
-             return np.real(np.exp(-i * u * np.log(K)) * val / (i * u))
+        # Feller condition guard: 2*kappa*theta > xi^2  ensures variance stays positive
+        # If violated we clamp xi to keep the model well-posed
+        xi_eff = min(xi, np.sqrt(2.0 * kappa * theta) * 0.999) if xi > 0 else xi
 
-        # Integrate
-        p1_int = quad(lambda u: P(u, K, 1), 0, limit)[0]
-        p2_int = quad(lambda u: P(u, K, 2), 0, limit)[0]
-        
-        P1 = 0.5 + (1/np.pi) * p1_int
-        P2 = 0.5 + (1/np.pi) * p2_int
-        
-        return S0 * P1 - K * np.exp(-r*T) * P2
+        F = S0 * np.exp(r * T)          # forward price
+        k = np.log(F / K)               # log-moneyness
+
+        j = complex(0, 1)               # imaginary unit
+
+        def char_func(u: complex) -> complex:
+            """
+            Heston characteristic function phi(u) for log(S_T/S_0) under
+            the risk-neutral measure.  Uses Albrecher et al. (2007) 'Little
+            Heston Trap' formulation for numerical stability.
+            """
+            d = np.sqrt((kappa - j * rho * xi_eff * u) ** 2
+                        + (xi_eff ** 2) * (u ** 2 + j * u))
+            # g defined so that |g| ≤ 1 always (trap variant)
+            g = (kappa - j * rho * xi_eff * u - d) / \
+                (kappa - j * rho * xi_eff * u + d)
+            exp_dT = np.exp(-d * T)
+            denom_g = 1.0 - g * exp_dT
+            if abs(denom_g) < 1e-12:
+                denom_g = complex(1e-12, 0)
+
+            D = ((kappa - j * rho * xi_eff * u - d) / (xi_eff ** 2)
+                 * ((1.0 - exp_dT) / denom_g))
+            C = ((kappa * theta / (xi_eff ** 2))
+                 * ((kappa - j * rho * xi_eff * u - d) * T
+                    - 2.0 * np.log(denom_g / (1.0 - g))))
+
+            return np.exp(C + D * v0 + j * u * np.log(S0 * np.exp(r * T)))
+
+        def integrand(u: float) -> float:
+            """
+            Lewis (2001) integrand.  Evaluates phi at u - i/2 so the
+            integrand is square-integrable and the result is the call price
+            via a single real integral.
+            """
+            try:
+                phi = char_func(u - 0.5j)
+                numerator = np.real(np.exp(-j * u * k) * phi)
+                denominator = u ** 2 + 0.25
+                return numerator / denominator
+            except Exception:
+                return 0.0
+
+        try:
+            integral, _ = quad(integrand, 0.0, integration_limit,
+                               limit=200, epsabs=1e-6, epsrel=1e-6)
+        except Exception:
+            # np.trapezoid is the canonical name since NumPy 2.0 (np.trapz was removed)
+            _trapz_fn = np.trapezoid if hasattr(np, 'trapezoid') else np.trapz  # type: ignore[attr-defined]
+            us = np.linspace(1e-4, integration_limit, 1000)
+            vals = np.array([integrand(u) for u in us])
+            integral = float(_trapz_fn(vals, us))
+
+        call_price = S0 - (K * np.exp(-r * T) / np.pi) * integral
+        # Enforce arbitrage bounds
+        intrinsic = max(S0 - K * np.exp(-r * T), 0.0)
+        return float(max(call_price, intrinsic))
+
+    @staticmethod
+    def impv(S0, K, T, r, kappa, theta, v0, rho, xi,
+             tol: float = 1e-4) -> float:
+        """
+        Back-solve Heston call price to an implied Black-Scholes volatility.
+        Returns sigma such that BS(sigma) ≈ HestonCall.
+        Uses bisection on [0.01, 5.0].
+        """
+        from scipy.optimize import brentq
+        from scipy.stats import norm as _norm
+
+        price = HestonMath.price_vanilla_call(S0, K, T, r, kappa, theta, v0, rho, xi)
+
+        def bs_call(sigma):
+            d1 = (np.log(S0 / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
+            d2 = d1 - sigma * np.sqrt(T)
+            return S0 * _norm.cdf(d1) - K * np.exp(-r * T) * _norm.cdf(d2)
+
+        try:
+            return brentq(lambda s: bs_call(s) - price, 0.001, 5.0, xtol=tol)
+        except Exception:
+            return float(np.sqrt(v0))   # fall back to sqrt(v0) as rough IV estimate
+
+
 
 
 class NiftyHestonMC:
@@ -324,7 +383,8 @@ class NiftyHestonMC:
                 # 1 ATM, 2 OTM Calls, 2 OTM Puts (via Calls? Nifty liquid usually)
                 # Let's just grab 5-6 strikes around ATM
                 df['dist'] = abs(df['strike'] - self.spot_price)
-                subset = df[ (df['type']=='CE') & (df['dist'] < self.spot_price*0.02) ].sort_values('dist').head(10)
+                ce_df = df[(df['type'] == 'CE') & (df['dist'] < self.spot_price * 0.02)]
+                subset = ce_df.sort_values(by='dist').head(10) if isinstance(ce_df, pd.DataFrame) else pd.DataFrame()
                 
                 params = self.calibrate_parameters(subset, self.spot_price, T, 0.08)
                 

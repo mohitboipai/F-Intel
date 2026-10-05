@@ -14,7 +14,7 @@ import threading
 import gzip
 import re
 import pandas as pd
-from flask import Flask, jsonify, send_file, request, render_template, make_response
+from flask import Flask, jsonify, send_file, request, render_template, make_response, redirect
 from flask_cors import CORS
 from flask_sock import Sock
 from datetime import datetime
@@ -70,6 +70,7 @@ def add_no_cache_headers(response):
 class DataHub:
     def __init__(self):
         self.fyers = None
+        self.fyers_ws = None
         self.access_token = None
         self.latest_data: dict[str, Any] = {
             "spot": 0.0,
@@ -111,38 +112,86 @@ class DataHub:
 
     # --- Fyers WebSocket (Real-time Ticks) ---
     def on_ticks(self, ticks):
-        for tick in ticks:
+        ticks_list = ticks if isinstance(ticks, list) else [ticks]
+        for tick in ticks_list:
+            if not isinstance(tick, dict):
+                continue
             if tick.get('symbol') == SYMBOL:
-                lp = tick.get('lp')
-                if lp:
+                lp = tick.get('ltp') or tick.get('lp')
+                if lp and float(lp) > 0:
+                    lp_val = float(lp)
+                    now_str = datetime.now().strftime("%H:%M:%S")
                     with self.lock:
-                        self.latest_data["spot"] = lp
+                        self.latest_data["spot"] = lp_val
                         self.latest_data["tick_count"] += 1
-                        self.latest_data["last_update"] = datetime.now().strftime("%H:%M:%S")
+                        self.latest_data["last_update"] = now_str
                     if get_writer:
                         try:
-                            get_writer().push_spot_tick(lp, self.latest_data["tick_count"])
+                            get_writer().push_spot_tick(lp_val, self.latest_data["tick_count"])
                         except Exception:
                             pass
                     # Push spot update to UI immediately (support both tick and spot_tick types, and server_time)
                     self.broadcast({
                         "type": "tick",
                         "spot_type": "spot_tick",
-                        "spot": lp,
-                        "time": self.latest_data["last_update"],
-                        "server_time": self.latest_data["last_update"]
+                        "spot": lp_val,
+                        "time": now_str,
+                        "server_time": now_str
                     })
 
     def start_fyers_ws(self):
-        print("DataHub: Starting Fyers WebSocket...")
-        fyers_ws = data_ws.FyersDataSocket(
-            access_token=f"{APP_ID}:{self.access_token}",
-            log_path=".",
-            litemode=True,
-            on_message=self.on_ticks
-        )
-        fyers_ws.subscribe(symbols=[SYMBOL], data_type="symbolData")
-        fyers_ws.keep_running()
+        while not self._stop_event.is_set():
+            try:
+                print("DataHub: Starting Fyers WebSocket...")
+                app_id = APP_ID or os.getenv("FYERS_APP_ID", "")
+                if not self.access_token:
+                    print("DataHub: No access token available for WebSocket. Retrying in 5s...")
+                    time.sleep(5)
+                    continue
+
+                full_token = self.access_token if ":" in str(self.access_token) else f"{app_id}:{self.access_token}"
+
+                def on_conn():
+                    print(f"DataHub: Fyers WebSocket connected, subscribing to {SYMBOL}...")
+                    try:
+                        if self.fyers_ws:
+                            self.fyers_ws.subscribe(symbols=[SYMBOL], data_type="symbolData")
+                            print(f"DataHub: Subscribed to {SYMBOL}")
+                    except Exception as sub_err:
+                        print(f"DataHub: WS subscribe error: {sub_err}")
+
+                def on_err(err):
+                    print(f"DataHub: Fyers WebSocket error: {err}")
+
+                def on_close(msg):
+                    print(f"DataHub: Fyers WebSocket connection closed: {msg}")
+
+                self.fyers_ws = data_ws.FyersDataSocket(
+                    access_token=full_token,
+                    log_path=".",
+                    litemode=True,
+                    on_message=self.on_ticks,
+                    on_error=on_err,
+                    on_connect=on_conn,
+                    on_close=on_close,
+                    reconnect=True,
+                    reconnect_retry=50
+                )
+                self.fyers_ws.connect()
+
+                # Keep thread alive to monitor WebSocket and stop gracefully on shutdown
+                while not self._stop_event.is_set():
+                    time.sleep(1)
+
+                try:
+                    if self.fyers_ws:
+                        self.fyers_ws.close_connection()
+                except Exception:
+                    pass
+                break
+            except Exception as e:
+                print(f"DataHub: Fyers WebSocket fatal error: {e}")
+                time.sleep(5)
 
     # --- Option Chain Polling ---
     def chain_loop(self):
@@ -153,36 +202,55 @@ class DataHub:
                     try:
                         q_res = self.fyers.quotes({"symbols": SYMBOL})
                         if q_res and q_res.get('s') == 'ok' and q_res.get('d'):
-                            lp = q_res['d'][0]['v']['lp']
-                            with self.lock:
-                                self.latest_data["spot"] = lp
-                                self.latest_data["last_update"] = datetime.now().strftime("%H:%M:%S")
-                            self.broadcast({
-                                "type": "tick",
-                                "spot_type": "spot_tick",
-                                "spot": lp,
-                                "time": self.latest_data["last_update"],
-                                "server_time": self.latest_data["last_update"]
-                            })
+                            lp = q_res['d'][0]['v'].get('lp')
+                            if lp and float(lp) > 0:
+                                lp_val = float(lp)
+                                now_str = datetime.now().strftime("%H:%M:%S")
+                                with self.lock:
+                                    self.latest_data["spot"] = lp_val
+                                    self.latest_data["last_update"] = now_str
+                                self.broadcast({
+                                    "type": "tick",
+                                    "spot_type": "spot_tick",
+                                    "spot": lp_val,
+                                    "time": now_str,
+                                    "server_time": now_str
+                                })
                     except Exception as e:
                         print(f"DataHub: Spot Fallback Error: {e}")
 
                     c_res = self.fyers.optionchain({"symbol": SYMBOL, "strikecount": 50})
                     if c_res and c_res.get('s') == 'ok':
                         chain = c_res.get('data', {})
+                        opts = chain.get("optionsChain", [])
+
+                        # Secondary fallback: extract spot from option chain index row (strike_price == -1)
+                        for opt in opts[:3]:
+                            if opt.get("symbol") == SYMBOL or opt.get("strike_price") == -1:
+                                cand = opt.get("ltp")
+                                if cand and float(cand) > 0:
+                                    cand_val = float(cand)
+                                    with self.lock:
+                                        if self.latest_data.get("spot", 0) <= 0:
+                                            self.latest_data["spot"] = cand_val
+                                            self.latest_data["last_update"] = datetime.now().strftime("%H:%M:%S")
+                                    break
+
                         with self.lock:
                             self.latest_data["chain"] = chain
                             self.latest_data["status"] = "Live"
                         # Push chain snapshot to historical DB
                         if get_writer:
                             try:
-                                opts = chain.get("optionsChain", [])
                                 if opts:
                                     exp = str(chain.get("expiry", ""))
                                     norm_opts = []
                                     for o in opts:
+                                        stk = o.get("strike_price", 0)
+                                        if stk <= 0:
+                                            continue  # Filter out index header row from option records
                                         norm_opts.append({
-                                            "strike": o.get("strike_price", 0),
+                                            "strike": stk,
                                             "opt_type": o.get("option_type", "CE"),
                                             "ltp": o.get("ltp", 0),
                                             "iv": o.get("iv", 0),
@@ -295,15 +363,21 @@ class _DataHubCacheAdapter:
                     return
 
             oi_map = {}
-            for _, row in chain_df[['strike', 'type', 'oi']].iterrows():
+            price_map = {}
+            has_price = 'price' in chain_df.columns or 'ltp' in chain_df.columns
+            p_col = 'price' if 'price' in chain_df.columns else ('ltp' if 'ltp' in chain_df.columns else None)
+            for _, row in chain_df.iterrows():
                 key = (float(row['strike']), str(row['type']))
                 oi_map[key] = int(row.get('oi', 0) or 0)
+                if p_col:
+                    price_map[key] = float(row.get(p_col, 0.0) or 0.0)
             now_time_str = datetime.now().strftime('%H:%M:%S')
             self._oi_ring.append({
                 'ts': now_ts,
                 'time_str': now_time_str,
                 'spot': spot_val,
-                'oi_map': oi_map
+                'oi_map': oi_map,
+                'price_map': price_map
             })
         except Exception:
             pass
@@ -430,9 +504,13 @@ def stream(ws):
     with hub.lock:
         ws.send(json.dumps({"type": "init", "data": hub.latest_data}))
     
-    while True:
-        data = ws.receive() # Keep connection alive
-        if data is None: break
+    try:
+        while True:
+            data = ws.receive() # Keep connection alive
+            if data is None: break
+    finally:
+        with hub.lock:
+            hub.clients.discard(ws)
 
 @app.route('/get_data', methods=['GET'])
 def get_data():
@@ -459,6 +537,7 @@ def index():
     if os.path.exists(tpl_path):
         with open(tpl_path, 'r', encoding='utf-8') as f:
             content = f.read()
+        content = content.replace('backtest_studio.js?v=20260926_v2_strike_bhavcopy', 'backtest_studio.js?v=20260928_v3_robust_fix')
         response = make_response(content)
         response.mimetype = 'text/html'
     else:
@@ -650,24 +729,32 @@ def api_builder_analyze():
 
         body = request.get_json(force=True) or {}
         legs_raw = body.get('legs', [])
-        target_date_offset = float(body.get('target_date_offset', 0)) # days from now
-        target_spot_offset = float(body.get('target_spot_offset', 0)) # percent (e.g. 2 for +2%)
+        target_date_offset = float(body.get('target_days_offset') if body.get('target_days_offset') is not None else body.get('target_date_offset', 0)) # days from now
+        target_spot_offset = float(body.get('spot_shift_pct') if body.get('spot_shift_pct') is not None else body.get('target_spot_offset', 0)) # percent (e.g. 2 for +2%)
         
-        spot = hub.latest_data.get('spot', 0.0)
-        T_now = hub_cache.get_T()
+        spot = float(body.get('spot') or hub.latest_data.get('spot', 0.0))
+        if spot <= 0:
+            strikes = [float(lg.get('strike', 0)) for lg in legs_raw if float(lg.get('strike', 0)) > 0]
+            spot = float(np.mean(strikes)) if strikes else 0.0
         
         if spot <= 0:
             return jsonify({'ok': False, 'error': 'Spot not available'}), 503
+
+        try:
+            T_now = hub_cache.get_T()
+            if not T_now or T_now <= 0:
+                T_now = 7.0 / 365.0
+        except Exception:
+            T_now = 7.0 / 365.0
 
         # Parse Legs
         legs = []
         for lg in legs_raw:
             iv_raw = lg.get('iv', 15.0)
-            # No IV bump anymore, just use actual IV
-            adjusted_iv = max(0.01, iv_raw) / 100.0
+            adjusted_iv = max(0.01, iv_raw) / 100.0 if iv_raw > 1.0 else max(0.001, iv_raw)
             
             legs.append(OptionLeg(
-                opt_type    = lg.get('type', 'CE'),
+                opt_type    = lg.get('opt_type') or lg.get('type', 'CE'),
                 action      = lg.get('action', 'SELL'),
                 strike      = float(lg.get('strike', 0)),
                 entry_price = float(lg.get('price', 0)),
@@ -689,17 +776,19 @@ def api_builder_analyze():
         range_pct = 0.10
         spot_range = np.linspace(grid_center * (1 - range_pct), grid_center * (1 + range_pct), 50)
         
-        # Payoffs
-        pnl_expiry = strategy.payoff_at_expiry(spot_range)
-        pnl_target = strategy.payoff_now_bsm(spot_range, T=T_target)
+        from StrategyEngine import NIFTY_LOT
+
+        # Payoffs in Rupee terms (lot_size=65 * lots)
+        pnl_expiry = strategy.payoff_at_expiry_lots(spot_range, lot_size=NIFTY_LOT)
+        pnl_target = strategy.payoff_now_bsm_lots(spot_range, T=T_target, lot_size=NIFTY_LOT)
         
-        # Stats
-        max_profit = strategy.max_profit(spot_range)
-        max_loss = strategy.max_loss(spot_range)
+        # Stats in Rupees
+        max_profit = strategy.max_profit_lots(spot_range, lot_size=NIFTY_LOT)
+        max_loss = strategy.max_loss_lots(spot_range, lot_size=NIFTY_LOT)
         breakevens = strategy.breakevens(spot_range)
         
-        # Target Stats
-        projected_pnl = float(strategy.payoff_now_bsm(np.array([grid_center]), T=T_target)[0])
+        # Target Stats in Rupees
+        projected_pnl = float(strategy.payoff_now_bsm_lots(np.array([grid_center]), T=T_target, lot_size=NIFTY_LOT)[0])
         
         # Calculate target breakevens (roots of pnl_target)
         target_breakevens = []
@@ -727,9 +816,20 @@ def api_builder_analyze():
         # Greeks
         net_greeks = strategy.net_greeks(spot, T_target)
 
+        chart_payload = {
+            'spots': spot_range.tolist(),
+            'spot_prices': spot_range.tolist(),
+            'pnl_expiry': pnl_expiry.tolist(),
+            'pnl_target': pnl_target.tolist(),
+            'breakevens': breakevens,
+            'target_breakevens': target_breakevens,
+            'T_target': T_target
+        }
+
         return jsonify({
             'ok': True,
             'atm_iv': atm_iv,
+            'projected_pnl': projected_pnl,
             'summary': {
                 'max_profit': max_profit,
                 'max_loss': max_loss,
@@ -740,12 +840,8 @@ def api_builder_analyze():
                 'net_premium': net_premium
             },
             'greeks': net_greeks,
-            'chart': {
-                'spot_prices': spot_range.tolist(),
-                'pnl_expiry': pnl_expiry.tolist(),
-                'pnl_target': pnl_target.tolist(),
-                'T_target': T_target
-            }
+            'chart': chart_payload,
+            'chart_data': chart_payload
         })
     except Exception as e:
         import traceback
@@ -1011,7 +1107,39 @@ try:
     _intraday_signal_engine = IntradayGammaSignalEngine(lot_size=_ids_lot)
 except Exception as _ids_init_e:
     _intraday_signal_engine = None
-    print(f"[INTRADAY_SIGNAL] Init warning: {_ids_init_e}")
+# In-memory Microstructure Execution Gatekeeper snapshot
+_gate_snapshot: dict = {
+    "ok": True,
+    "allow_trade": False,
+    "regime": "UNKNOWN",
+    "reason": "Initializing Gatekeeper...",
+    "s_flip": 0.0,
+    "s_flip_dist_pct": 0.0,
+    "net_gex": 0.0,
+    "net_vanna": 0.0,
+    "net_charm": 0.0,
+    "net_vanna_cr": 0.0,
+    "net_charm_cr": 0.0,
+    "last_update": "",
+}
+_gate_lock = threading.Lock()
+
+# In-memory Zero-Lag DSP Signal Engine snapshot
+_dsp_snapshot: dict = {
+    "ok": True,
+    "dominant_cycle": 20,
+    "cutoff_period": 10,
+    "super_smoother": 0.0,
+    "ss_slope": 0.0,
+    "cog": 0.0,
+    "cog_signal": 0.0,
+    "dsp_trigger": "NEUTRAL",
+    "call_trigger": False,
+    "put_trigger": False,
+    "last_update": "",
+}
+_dsp_lock = threading.Lock()
+_spot_buffer: collections.deque = collections.deque(maxlen=120)
 
 # In-memory Multi-Timeframe OI Velocity Engine
 try:
@@ -1037,6 +1165,9 @@ _ignition_scanner_snapshot: dict = {
     "ok": True, "candidates": [], "scan_count": 0, "compressed_count": 0, "spot_compressed": False
 }
 _ignition_scanner_lock = threading.Lock()
+
+# Per-strategy alert cooldown timestamps (Strategy Alert Engine)
+_strat_alert_ts: dict = {}
 try:
     from calculations.IgnitionScannerEngine import IgnitionScannerEngine
     _ise_lot = config.get("nifty_lot_size", 65) if config else 65
@@ -1044,6 +1175,19 @@ try:
 except Exception as _ise_init_e:
     _ignition_scanner_engine = None
     print(f"[IGNITION_SCANNER] Init warning: {_ise_init_e}")
+
+# In-memory 0DTE Dynamic Gamma Cascade snapshot
+_gamma_cascade_snapshot: dict = {
+    "ok": True, "status": "SUB_CRITICAL_RANGE", "action_summary": "Initializing Dynamic Gamma Cascade Engine..."
+}
+_gamma_cascade_lock = threading.Lock()
+try:
+    from calculations.DynamicGammaCascadeEngine import DynamicGammaCascadeEngine
+    _gce_lot = config.get("nifty_lot_size", 65) if config else 65
+    _gamma_cascade_engine = DynamicGammaCascadeEngine(lot_size=_gce_lot)
+except Exception as _gce_init_e:
+    _gamma_cascade_engine = None
+    print(f"[GAMMA_CASCADE] Init warning: {_gce_init_e}")
 
 
 def _parse_chain_to_df(chain: dict, spot: float = 0.0, T: float = 0.0) -> "pd.DataFrame":
@@ -1066,7 +1210,12 @@ def _parse_chain_to_df(chain: dict, spot: float = 0.0, T: float = 0.0) -> "pd.Da
 
     parsed_rows = []
     for r in rows:
-        strike = float(r.get("strike_price", 0))
+        try:
+            strike = float(r.get("strike_price", 0) or 0)
+        except (ValueError, TypeError):
+            continue
+        if strike <= 0 or not math.isfinite(strike):
+            continue
         otype = r.get("option_type", "CE")
         oi = float(r.get("oi", 0) or 0)
         volume = float(r.get("volume", 0) or 0)
@@ -1209,6 +1358,55 @@ def _gex_refresh_loop(interval: int = 3):
 
                     regime = "POSITIVE GEX" if net_gex > 0 else "NEGATIVE GEX"
                     score  = round(abs(net_gex) / 1e9, 2)
+
+                    # ── Multi-Greek Microstructure Engine & Execution Gatekeeper ──
+                    s_flip = float(gex_res.get("zero_gamma_level", 0.0))
+                    net_vanna_val = 0.0
+                    net_charm_val = 0.0
+                    gate_allow_trade = (net_gex < 0)
+                    gate_regime = "Short Gamma Expansion" if net_gex < 0 else "Positive GEX Pinning"
+                    gate_reason = "Evaluated via GexEngine"
+                    s_flip_dist_pct = 0.0
+
+                    try:
+                        from GEXEngine import GEXEngine as UnifiedGEXEngine
+                        from ShiftEvaluator import evaluate_execution_gate
+                        unified_gex = UnifiedGEXEngine.compute_gex(df=df, spot=float(spot), T=T_gex, lot_size=_cur_lot)
+                        gate_res = evaluate_execution_gate(float(spot), unified_gex)
+                        s_flip = float(unified_gex.get('s_flip', s_flip) or s_flip)
+                        net_vanna_val = float(unified_gex.get('net_vanna', 0.0) or 0.0)
+                        net_charm_val = float(unified_gex.get('net_charm', 0.0) or 0.0)
+                        gate_allow_trade = gate_res.allow_trade
+                        gate_regime = gate_res.regime
+                        gate_reason = gate_res.reason
+                        if spot > 0 and s_flip > 0:
+                            s_flip_dist_pct = round(abs(float(spot) - s_flip) / float(spot) * 100.0, 3)
+
+                        with _gate_lock:
+                            _gate_snapshot.update({
+                                "ok": True,
+                                "allow_trade": gate_allow_trade,
+                                "regime": gate_regime,
+                                "reason": gate_reason,
+                                "s_flip": s_flip,
+                                "s_flip_dist_pct": s_flip_dist_pct,
+                                "net_gex": float(unified_gex.get('net_gex', net_gex)),
+                                "net_vanna": net_vanna_val,
+                                "net_charm": net_charm_val,
+                                "net_vanna_cr": round(net_vanna_val / 1e7, 2),
+                                "net_charm_cr": round(net_charm_val / 1e7, 2),
+                                "last_update": datetime.now().strftime("%H:%M:%S")
+                            })
+                        v_prof = unified_gex.get('vanna_profile', {})
+                        c_prof = unified_gex.get('charm_profile', {})
+                        for st in strike_list:
+                            k = st["strike"]
+                            st["vanna_cr"] = round(float(v_prof.get(k, 0.0)) / 1e7, 2)
+                            st["charm_cr"] = round(float(c_prof.get(k, 0.0)) / 1e7, 2)
+                        hub.broadcast({"type": "gate_update", "payload": dict(_gate_snapshot)})
+                    except Exception as _ge_gate:
+                        print(f"[GATE] Microstructure evaluation warning: {_ge_gate}")
+
                     # Try GammaExplosionModel for full context (non-fatal)
                     try:
                         from GammaExplosionModel import GammaExplosionModel
@@ -1236,21 +1434,32 @@ def _gex_refresh_loop(interval: int = 3):
                             "net_gex_cr":       round(net_gex_crores, 2),
                             "net_gex_lots":     float(gex_res.get("net_gex_lots_50pt", 0)),
                             "net_gex_crores":   round(net_gex_crores, 2),
-                            "zero_gamma_level": float(gex_res.get("zero_gamma_level", 0)),
-                            "call_wall":        cw1,
-                            "call_wall_1":      cw1,
-                            "call_wall_2":      cw2,
-                            "put_wall":         pw1,
-                            "put_wall_1":       pw1,
-                            "put_wall_2":       pw2,
-                            "strikes":          strike_list,
-                            "direction":        direction,
-                            "regime":           regime,
-                            "dealer_long_pct":  round(gex_res.get("dealer_long_pct", 0), 1),
-                            "dealer_short_pct": round(gex_res.get("dealer_short_pct", 0), 1),
-                            "spot_gamma":       gex_res.get("spot_gamma", 0),
-                            "forward_gex":      gex_res.get("forward_gex", 0),
-                            "last_update":      datetime.now().strftime("%H:%M:%S"),
+                            "zero_gamma_level":   float(s_flip if s_flip > 0 else gex_res.get("zero_gamma_level", 0)),
+                            "s_flip":             float(s_flip),
+                            "s_flip_dist_pct":    float(s_flip_dist_pct),
+                            "net_vanna_cr":       round(net_vanna_val / 1e7, 2),
+                            "net_charm_cr":       round(net_charm_val / 1e7, 2),
+                            "gate_allow_trade":   gate_allow_trade,
+                            "gate_regime":        gate_regime,
+                            "gate_reason":        gate_reason,
+                            "local_net_gex":      float(gex_res.get("local_net_gex", net_gex)),
+                            "local_net_gex_cr":   round(float(gex_res.get("local_net_gex", net_gex)) / 1e7, 2),
+                            "local_net_gex_lots": float(gex_res.get("local_net_gex_lots", 0)),
+                            "local_regime":       gex_res.get("local_regime", regime),
+                            "call_wall":          cw1,
+                            "call_wall_1":        cw1,
+                            "call_wall_2":        cw2,
+                            "put_wall":           pw1,
+                            "put_wall_1":         pw1,
+                            "put_wall_2":         pw2,
+                            "strikes":            strike_list,
+                            "direction":          direction,
+                            "regime":             regime,
+                            "dealer_long_pct":    round(gex_res.get("dealer_long_pct", 0), 1),
+                            "dealer_short_pct":   round(gex_res.get("dealer_short_pct", 0), 1),
+                            "spot_gamma":         gex_res.get("spot_gamma", 0),
+                            "forward_gex":        gex_res.get("forward_gex", 0),
+                            "last_update":        datetime.now().strftime("%H:%M:%S"),
                         })
                     with _gex_lock:
                         gex_bc_copy = dict(_gex_snapshot)
@@ -1260,7 +1469,7 @@ def _gex_refresh_loop(interval: int = 3):
                             get_writer().push_gex_snapshot(gex_bc_copy)
                         except Exception:
                             pass
-                    print(f"[GEX] net={_gex_snapshot.get('net_gex_crores', 0):.1f} Cr, flip={_gex_snapshot.get('gex_flip_point', gex_res.get('zero_gamma_level', 0)):.0f}")
+                    print(f"[GEX] net={_gex_snapshot.get('net_gex_crores', 0):.1f} Cr (local={_gex_snapshot.get('local_net_gex_cr', 0):.1f} Cr), flip={s_flip:.0f} | GATE: {'ARMED' if gate_allow_trade else 'BLOCKED'} ({gate_regime})")
 
                     # ── Dealer Inventory via DealerPositionEngine ──────────
                     try:
@@ -1277,19 +1486,22 @@ def _gex_refresh_loop(interval: int = 3):
 
                         with _dealer_lock:
                             _dealer_snapshot.update({
-                                "spot":           float(spot),
-                                "net_dex":        _net_dex,
-                                "net_dex_cr":     _net_dex_cr,
-                                "net_dex_crores": _net_dex_cr,
-                                "net_gex_shares": round(d_res.get("net_gamma_shares", 0), 0),
-                                "net_vanna":      round(d_res.get("net_vanna_exposure", 0), 0),
-                                "net_charm":      round(d_res.get("net_charm_exposure", 0), 0),
-                                "hedge_spot_up":  round(d_res.get("projected_hedging", {}).get("buy_shares_if_spot_up_1pct", 0), 0),
-                                "hedge_iv_up":    round(d_res.get("projected_hedging", {}).get("buy_shares_if_iv_up_1pct", 0), 0),
-                                "hedge_1day":     round(d_res.get("projected_hedging", {}).get("buy_shares_if_1_day_passes", 0), 0),
-                                "strike_dex":     _to_list(sp.get("dex")),
-                                "strike_gex":     _to_list(sp.get("gex")),
-                                "last_update":    datetime.now().strftime("%H:%M:%S"),
+                                "spot":                     float(spot),
+                                "net_dex":                  _net_dex,
+                                "net_dex_cr":               _net_dex_cr,
+                                "net_dex_crores":           _net_dex_cr,
+                                "net_gex_shares":           round(d_res.get("net_gamma_shares", 0), 0),
+                                "net_vanna":                round(d_res.get("net_vanna_exposure", 0), 0),
+                                "net_charm":                round(d_res.get("net_charm_exposure", 0), 0),
+                                "charm_lots_per_hour":      round(d_res.get("charm_lots_per_hour", 0), 1),
+                                "vanna_lots_per_iv_point":  round(d_res.get("vanna_lots_per_iv_point", 0), 1),
+                                "charm_bias":               d_res.get("charm_bias", "NEUTRAL"),
+                                "hedge_spot_up":            round(d_res.get("projected_hedging", {}).get("buy_shares_if_spot_up_1pct", 0), 0),
+                                "hedge_iv_up":              round(d_res.get("projected_hedging", {}).get("buy_shares_if_iv_up_1pct", 0), 0),
+                                "hedge_1day":               round(d_res.get("projected_hedging", {}).get("buy_shares_if_1_day_passes", 0), 0),
+                                "strike_dex":               _to_list(sp.get("dex")),
+                                "strike_gex":               _to_list(sp.get("gex")),
+                                "last_update":              datetime.now().strftime("%H:%M:%S"),
                             })
                         with _dealer_lock:
                             dealer_bc_copy = dict(_dealer_snapshot)
@@ -1328,6 +1540,38 @@ def _gex_refresh_loop(interval: int = 3):
                             })
                     except Exception:
                         pass
+
+                    # ── Zero-Lag DSP Signal Evaluation ──────────────────────
+                    try:
+                        _spot_buffer.append(float(spot))
+                        recent_candles = hub_cache.get_recent_candles(60)
+                        if len(recent_candles) >= 5:
+                            dsp_prices = [float(c[4]) for c in recent_candles]
+                        elif len(_spot_buffer) >= 5:
+                            dsp_prices = list(_spot_buffer)
+                        else:
+                            dsp_prices = []
+
+                        if len(dsp_prices) >= 5:
+                            from MasterSignalEngine import evaluate_dsp_signals
+                            dsp_res = evaluate_dsp_signals(dsp_prices)
+                            with _dsp_lock:
+                                _dsp_snapshot.update({
+                                    "ok": True,
+                                    "dominant_cycle": int(dsp_res.get('dominant_cycle', 20)),
+                                    "cutoff_period": int(dsp_res.get('cutoff_period', 10)),
+                                    "super_smoother": float(dsp_res.get('supersmoother', [spot])[-1] if len(dsp_res.get('supersmoother', [])) > 0 else spot),
+                                    "ss_slope": float(dsp_res.get('ss_slope', 0.0)),
+                                    "cog": float(dsp_res.get('current_cog', 0.0)),
+                                    "cog_signal": float(dsp_res.get('current_cog_signal', 0.0)),
+                                    "dsp_trigger": str(dsp_res.get('trigger', 'NEUTRAL')),
+                                    "call_trigger": bool(dsp_res.get('call_trigger', False)),
+                                    "put_trigger": bool(dsp_res.get('put_trigger', False)),
+                                    "last_update": datetime.now().strftime("%H:%M:%S")
+                                })
+                            hub.broadcast({"type": "dsp_update", "payload": dict(_dsp_snapshot)})
+                    except Exception as _dsp_e:
+                        print(f"[DSP] Signal evaluation warning: {_dsp_e}")
 
                     # ── IntradayGammaSignalEngine fusion update ──
                     if _intraday_signal_engine is not None:
@@ -1459,6 +1703,195 @@ def _gex_refresh_loop(interval: int = 3):
                         except Exception as _ise_e:
                             print(f"[IGNITION_SCANNER] Error (non-fatal): {_ise_e}")
 
+                    # ── 0DTE Dynamic Gamma Cascade & Supercriticality Engine ──
+                    if _gamma_cascade_engine is not None:
+                        try:
+                            dte_val = hub_cache.get_T() * 365.0
+                            cascade_payload = _gamma_cascade_engine.evaluate_cascade(
+                                chain_df=df,
+                                spot=spot,
+                                dte=dte_val
+                            )
+                            with _gamma_cascade_lock:
+                                _gamma_cascade_snapshot.clear()
+                                _gamma_cascade_snapshot.update(cascade_payload)
+
+                            hub.broadcast({
+                                "type": "gamma_cascade_update",
+                                "payload": cascade_payload
+                            })
+                            if cascade_payload.get("status") in ["SUPERCRITICAL_EXPLOSION", "CASCADE_IMMINENT"]:
+                                print(f"[GAMMA_CASCADE] Status: {cascade_payload.get('status')} | Favored: {cascade_payload.get('favored_direction')} | Drift: {cascade_payload.get('max_induced_drift')}x | Ready: {cascade_payload.get('trade_ready')}")
+                        except Exception as _gce_e:
+                            print(f"[GAMMA_CASCADE] Error (non-fatal): {_gce_e}")
+
+                    # ── Strategy Alert Engine ─────────────────────────────────────────────────
+                    # Fires AlertDispatcher pop-ups for user-selected buy strategies whenever
+                    # their live signals cross the actionable threshold.  Each strategy has an
+                    # independent cooldown so you never get spammed between cycles.
+                    # Cooldown keys stored on the hub object to survive across loop iterations.
+                    # ─────────────────────────────────────────────────────────────────────────
+                    try:
+                        from AlertDispatcher import fire as _strat_fire
+                        _now_ts = time.time()
+
+                        # Per-strategy cooldown registry (module-level dict)
+                        _sal_ts = _strat_alert_ts
+                        _COOL = 600  # 10 min cooldown between same-strategy alerts
+
+                        def _strat_ready(key, cooldown=_COOL):
+                            return (_now_ts - _sal_ts.get(key, 0.0)) >= cooldown
+
+                        def _strat_fired(key):
+                            _sal_ts[key] = _now_ts
+
+                        # Read snapshots computed earlier in this same cycle
+                        with _gex_rebalance_lock:
+                            _gr = dict(_gex_rebalance_snapshot) if _gex_rebalance_snapshot else {}
+                        with _intraday_signal_lock:
+                            _ids = dict(_intraday_signal_snapshot) if _intraday_signal_snapshot else {}
+                        with _ignition_scanner_lock:
+                            _ign = dict(_ignition_scanner_snapshot) if _ignition_scanner_snapshot else {}
+
+                        gr_score   = float(_gr.get('confluence_score', 0))
+                        gr_status  = str(_gr.get('status', ''))
+                        gr_tier    = str(_gr.get('active_tier', ''))
+                        gr_ready   = bool(_gr.get('trade_ready', False))
+                        gr_dir     = str(_gr.get('direction', ''))
+                        ids_score  = float(_ids.get('score', 0))
+                        ids_action = bool(_ids.get('actionable', False))
+                        ids_mom    = str(_ids.get('momentum_status', 'NEUTRAL'))
+                        ids_entry  = _ids.get('entry_signal') or {}
+                        ids_dir    = str(ids_entry.get('direction', ''))
+                        ign_cands  = _ign.get('candidates', [])
+
+                        # ── 1. OI_VELOCITY_SURGE ──────────────────────────────────────────
+                        # Fires when the GexRebalance score ≥ 70 with IGNITED/ARMED status,
+                        # indicating a violent OI velocity surge that creates a rebalance wave.
+                        if _strat_ready('OI_VELOCITY_SURGE'):
+                            if gr_score >= 70 and gr_status in ('IGNITED', 'ARMED') and gr_ready:
+                                rebalance_target = _gr.get('rebalance_target', spot)
+                                tier_emoji = {'TIER_1_QUICK_MOMENTUM': '⚡', 'TIER_2_STANDARD': '🎯', 'TIER_3_AGGRESSIVE': '🚀'}.get(gr_tier, '📊')
+                                _strat_fire(
+                                    "OI_VELOCITY_SURGE", "CRITICAL",
+                                    f"{tier_emoji} OI VELOCITY SURGE — {gr_status} ({gr_dir})",
+                                    f"Score: {gr_score:.0f}/100 | Tier: {gr_tier} | Target: {rebalance_target:.0f} | "
+                                    f"Spot: {spot:.0f}",
+                                    data={'score': gr_score, 'status': gr_status, 'tier': gr_tier,
+                                          'direction': gr_dir, 'target': rebalance_target, 'spot': spot}
+                                )
+                                _strat_fired('OI_VELOCITY_SURGE')
+
+                        # ── 2. ROCKET_OTM ─────────────────────────────────────────────────
+                        # Fires when the Ignition Scanner finds a HIGH-IGNITED OTM candidate
+                        # with confluence score ≥ 75 (the OTM sweet spot: cheap + compressing).
+                        if _strat_ready('ROCKET_OTM') and ign_cands:
+                            top_cand = ign_cands[0]  # already sorted by score desc
+                            cand_score  = float(top_cand.get('confluence_score', 0))
+                            cand_status = str(top_cand.get('status', ''))
+                            cand_strike = top_cand.get('strike', 0)
+                            cand_type   = top_cand.get('opt_type', '')
+                            cand_price  = top_cand.get('ltp', 0)
+                            if cand_score >= 75 and cand_status in ('IGNITED', 'HIGH_IGNITED'):
+                                _strat_fire(
+                                    "ROCKET_OTM", "CRITICAL",
+                                    f"🚀 ROCKET OTM — {cand_strike} {cand_type} [{cand_status}]",
+                                    f"Score: {cand_score:.0f}/100 | LTP: ₹{cand_price:.0f} | Spot: {spot:.0f} | "
+                                    f"Sweet spot: cheap OTM + vol compression igniting",
+                                    data=top_cand
+                                )
+                                _strat_fired('ROCKET_OTM')
+
+                        # ── 3. CONVEXITY_MAXIMIZER ────────────────────────────────────────
+                        # Fires when GexRebalance score ≥ 65 AND Intraday score ≥ 60 in the
+                        # same direction — multi-module confluence for a convexity setup.
+                        if _strat_ready('CONVEXITY_MAXIMIZER'):
+                            if gr_score >= 65 and ids_score >= 60 and gr_ready and ids_action:
+                                if ids_dir and gr_dir and ids_dir.upper()[:4] == gr_dir.upper()[:4]:
+                                    t1 = ids_entry.get('t1', 0)
+                                    t2 = ids_entry.get('t2', 0)
+                                    opt_strike = ids_entry.get('option_strike', 0)
+                                    opt_type   = ids_entry.get('option_type', '')
+                                    _strat_fire(
+                                        "CONVEXITY_MAXIMIZER", "CRITICAL",
+                                        f"🎯 CONVEXITY MAXIMIZER — {ids_dir} ({opt_strike} {opt_type})",
+                                        f"GEX Score: {gr_score:.0f} | IDS Score: {ids_score:.0f} | "
+                                        f"T1: {t1:.0f} | T2: {t2:.0f} | Spot: {spot:.0f}",
+                                        data={'gr_score': gr_score, 'ids_score': ids_score,
+                                              'direction': ids_dir, 'option_strike': opt_strike,
+                                              'option_type': opt_type, 't1': t1, 't2': t2, 'spot': spot}
+                                    )
+                                    _strat_fired('CONVEXITY_MAXIMIZER')
+
+                        # ── 4. INTRADAY_CONVEXITY_ROCKET ─────────────────────────────────
+                        # Fires when Intraday score ≥ 70 with an entry signal confirmed AND
+                        # a top Ignition candidate score ≥ 70 (buying ignition + cheap OTM).
+                        if _strat_ready('INTRADAY_CONVEXITY_ROCKET'):
+                            if ids_score >= 70 and ids_action and ids_entry and ign_cands:
+                                top_r = ign_cands[0]
+                                r_score = float(top_r.get('confluence_score', 0))
+                                if r_score >= 70:
+                                    sl_spot = ids_entry.get('sl_spot', 0)
+                                    rr = ids_entry.get('rr_ratio', 0)
+                                    _strat_fire(
+                                        "INTRADAY_CONVEXITY_ROCKET", "CRITICAL",
+                                        f"🚀⚡ INTRADAY CONVEXITY ROCKET — {ids_dir}",
+                                        f"IDS: {ids_score:.0f}/100 | Ignition: {r_score:.0f}/100 | "
+                                        f"OTM: {top_r.get('strike',0)} {top_r.get('opt_type','')} ₹{top_r.get('ltp',0):.0f} | "
+                                        f"SL-spot: {sl_spot:.0f} | R/R: {rr:.1f}x",
+                                        data={'ids_score': ids_score, 'ignition_score': r_score,
+                                              'direction': ids_dir, 'candidate': top_r, 'rr': rr}
+                                    )
+                                    _strat_fired('INTRADAY_CONVEXITY_ROCKET')
+
+                        # ── 5. GEX_MOVES ─────────────────────────────────────────────────
+                        # Fires when GexRebalance emits a directional expected-move forecast
+                        # with a ≥ ARMED status and score ≥ 60 (a structural GEX level shift).
+                        if _strat_ready('GEX_MOVES', cooldown=900):   # 15-min cooldown
+                            if gr_score >= 60 and gr_status in ('IGNITED', 'ARMED', 'COILING') and gr_dir:
+                                expected_move = _gr.get('expected_move', {})
+                                em_pts = expected_move.get('expected_move_pts', 0) if expected_move else 0
+                                em_dir = expected_move.get('direction', gr_dir) if expected_move else gr_dir
+                                _strat_fire(
+                                    "GEX_MOVES", "WARNING",
+                                    f"📊 GEX STRUCTURAL MOVE — {gr_status} ({em_dir})",
+                                    f"Score: {gr_score:.0f}/100 | Expected move: ±{em_pts:.0f} pts | "
+                                    f"Spot: {spot:.0f} | Status: {gr_status}",
+                                    data={'score': gr_score, 'status': gr_status, 'direction': em_dir,
+                                          'expected_move_pts': em_pts, 'spot': spot}
+                                )
+                                _strat_fired('GEX_MOVES')
+
+                        # ── 6. INTRADAY_MOMENTUM_DSP ──────────────────────────────────────
+                        # Fires when Intraday score ≥ 65 with momentum LONG/SHORT + actionable
+                        # AND the entry signal has a confirmed direction (DSP breakout confirmed).
+                        if _strat_ready('INTRADAY_MOMENTUM_DSP', cooldown=300):   # 5-min cooldown
+                            if ids_score >= 65 and ids_action and ids_mom in ('LONG', 'SHORT'):
+                                if ids_entry and ids_dir:
+                                    entry_zone = ids_entry.get('entry_zone', 0)
+                                    sl_s = ids_entry.get('sl_spot', 0)
+                                    t1_s = ids_entry.get('t1', 0)
+                                    t2_s = ids_entry.get('t2', 0)
+                                    opt_s  = ids_entry.get('option_strike', 0)
+                                    opt_tp = ids_entry.get('option_type', '')
+                                    mom_emoji = '📈' if ids_mom == 'LONG' else '📉'
+                                    _strat_fire(
+                                        "INTRADAY_MOMENTUM_DSP", "CRITICAL",
+                                        f"{mom_emoji} DSP MOMENTUM {ids_mom} — {opt_s} {opt_tp}",
+                                        f"Score: {ids_score:.0f}/100 | Entry zone: {entry_zone:.0f} | "
+                                        f"SL: {sl_s:.0f} | T1: {t1_s:.0f} | T2: {t2_s:.0f} | Spot: {spot:.0f}",
+                                        data={'score': ids_score, 'momentum': ids_mom, 'direction': ids_dir,
+                                              'entry_zone': entry_zone, 'sl': sl_s, 't1': t1_s, 't2': t2_s,
+                                              'option_strike': opt_s, 'option_type': opt_tp, 'spot': spot}
+                                    )
+                                    _strat_fired('INTRADAY_MOMENTUM_DSP')
+
+                    except Exception as _sae:
+                        print(f"[StrategyAlertEngine] Non-fatal: {_sae}")
+                    # ─────────────────────────────────────────────────────────────────────────
+
+
+
                     # ── IV Surface & Real-Time Smile Engine ──
                     if _iv_surface_engine is not None:
                         try:
@@ -1538,6 +1971,107 @@ def api_dealer():
     with _dealer_lock:
         snap = dict(_dealer_snapshot)
     return jsonify({"ok": True, **snap})
+
+
+@app.route('/api/gate', methods=['GET'])
+def api_gate():
+    """
+    GET /api/gate — Microstructure Execution Gatekeeper Status.
+    { ok, allow_trade, regime, reason, s_flip, s_flip_dist_pct,
+      net_gex, net_vanna, net_charm, net_vanna_cr, net_charm_cr, last_update }
+    """
+    with _gate_lock:
+        snap = dict(_gate_snapshot)
+    return jsonify(snap)
+
+
+@app.route('/api/dsp', methods=['GET'])
+def api_dsp():
+    """
+    GET /api/dsp — Zero-Lag DSP Signal Engine Status.
+    { ok, dominant_cycle, cutoff_period, super_smoother, ss_slope,
+      cog, cog_signal, dsp_trigger, call_trigger, put_trigger, last_update }
+    """
+    with _dsp_lock:
+        snap = dict(_dsp_snapshot)
+    return jsonify(snap)
+
+
+try:
+    from trade_manager import TradeManager
+    _tm_lot = config.get("nifty_lot_size", 65) if config else 65
+    _trade_manager_instance = TradeManager(lot_size=_tm_lot)
+except Exception as _tm_init_err:
+    _trade_manager_instance = None
+    print(f"[TRADE_MANAGER] Init warning: {_tm_init_err}")
+
+
+@app.route('/api/trade/status', methods=['GET'])
+def api_trade_status():
+    """
+    GET /api/trade/status — Returns active managed trades and execution stats.
+    """
+    if _trade_manager_instance is None:
+        return jsonify({"ok": True, "active_count": 0, "total_count": 0, "trades": []})
+
+    trades = []
+    for t in _trade_manager_instance.active_trades:
+        trades.append({
+            "strategy": t.strategy_name,
+            "regime": t.regime,
+            "entry_price": t.entry_price,
+            "stop_loss": t.stop_loss,
+            "take_profit_1": t.take_profit_1,
+            "peak_price": t.peak_price,
+            "is_active": t.is_active,
+            "scaled_out": t.scaled_out,
+            "lots": t.lots,
+            "delta": t.target_delta,
+            "dte": t.dte
+        })
+    return jsonify({
+        "ok": True,
+        "active_count": len([t for t in trades if t["is_active"]]),
+        "total_count": len(trades),
+        "trades": trades
+    })
+
+
+@app.route('/api/trade/bracket', methods=['POST'])
+def api_trade_bracket():
+    """
+    POST /api/trade/bracket — Dispatches an automated bracket order with Gatekeeper clearance.
+    Payload: { setup: {...}, lots: 1, structural_gex_wall: 24350.0, paper_mode: true }
+    """
+    if _trade_manager_instance is None:
+        return jsonify({"ok": False, "error": "TradeManager unavailable"}), 503
+    try:
+        body = request.get_json(force=True) or {}
+        setup = body.get('setup', {})
+        lots = int(body.get('lots', 1))
+        wall = body.get('structural_gex_wall')
+        paper_mode = bool(body.get('paper_mode', True))
+
+        # Use caller-provided gate_result or pull latest from engine
+        gate_arg = body.get('gate_result')
+        if gate_arg is None:
+            with _gate_lock:
+                gate_arg = dict(_gate_snapshot)
+
+        broker_client = getattr(hub, 'fyers', None) if not paper_mode else None
+
+        res = _trade_manager_instance.dispatch_bracket_order(
+            setup=setup,
+            lots=lots,
+            gate_result=gate_arg,
+            structural_gex_wall=float(wall) if wall is not None else None,
+            broker_client=broker_client,
+            paper_mode=paper_mode
+        )
+        return jsonify(res)
+    except Exception as e:
+        import traceback
+        return jsonify({"ok": False, "error": str(e), "trace": traceback.format_exc()}), 400
 
 
 @app.route('/api/gamma/explosion', methods=['GET'])
@@ -1631,6 +2165,33 @@ def api_gex_rebalance():
             except Exception as _e:
                 print(f"[api_gex_rebalance] Evaluation error: {_e}")
     return jsonify(snap or {"ok": True, "status": "STAND_ASIDE", "trade_ready": False, "action_summary": "Awaiting market data..."})
+
+
+@app.route('/api/gamma-cascade', methods=['GET'])
+def api_gamma_cascade():
+    """
+    GET /api/gamma-cascade — Dynamic 0 DTE Gamma Cascade & Supercriticality Engine.
+    Returns: status, criticality_score, favored_direction, tipping points,
+             max_induced_drift, domino_pathway, option_rocket, grid_slice.
+    """
+    with _gamma_cascade_lock:
+        snap = dict(_gamma_cascade_snapshot)
+    if not snap or "status" not in snap or snap.get("status") == "INSUFFICIENT_DATA":
+        spot = hub.latest_data.get("spot", 0)
+        chain = hub.latest_data.get("chain", {})
+        if spot > 0 and chain and _gamma_cascade_engine is not None:
+            try:
+                df = _parse_chain_to_df(chain)
+                if not df.empty:
+                    dte_val = hub_cache.get_T() * 365.0
+                    live_eval = _gamma_cascade_engine.evaluate_cascade(df, spot, dte=dte_val)
+                    with _gamma_cascade_lock:
+                        _gamma_cascade_snapshot.clear()
+                        _gamma_cascade_snapshot.update(live_eval)
+                        snap = dict(_gamma_cascade_snapshot)
+            except Exception as _e:
+                print(f"[api_gamma_cascade] Evaluation error: {_e}")
+    return jsonify(snap or {"ok": True, "status": "SUB_CRITICAL_RANGE", "trade_ready": False, "action_summary": "Awaiting market data..."})
 
 
 @app.route('/api/ignition-candidates', methods=['GET'])
@@ -1918,25 +2479,191 @@ def api_backtest_run():
 
         body = request.get_json(force=True) or {}
         strat_name = body.get('strategy', 'RADAR_ATM').upper()
+        mode = str(body.get('mode', 'daily')).lower()
         days = int(body.get('days', 365))
-        sl = float(body.get('sl', 0.40))
-        target = float(body.get('target', 0.80))
+        start_date = str(body.get('start_date', '')).strip()
+        end_date = str(body.get('end_date', '')).strip()
+        target_mode = str(body.get('target_mode', 'BOTH')).upper()
+        book_pct_t1 = float(body.get('book_pct_t1', 0.50))
+        lock_profit_pct = float(body.get('lock_profit_pct', 0.15))
+
+        # Direct custom numeric inputs
+        raw_sl = body.get('sl')
+        raw_t1 = body.get('target')
+        raw_t2 = body.get('target_2')
+
+        # Capital & Dynamic Position Sizing
+        raw_capital = body.get('capital')
+        capital = float(raw_capital) if (raw_capital is not None and float(raw_capital) > 0) else 100_000.0
+        raw_sizing = body.get('sizing_mode')
+        sizing_mode = str(raw_sizing).upper() if raw_sizing else ('MAX_CAPITAL' if raw_capital is not None else 'FIXED_LOTS')
+
+        sl = float(raw_sl) if raw_sl is not None else 0.40
+        target = float(raw_t1) if raw_t1 is not None else 0.80
+        target_2 = float(raw_t2) if (raw_t2 is not None and str(raw_t2).lower() != 'none') else (1.40 if ('ROCKET' in strat_name or 'CONVEXITY' in strat_name) else (target * 1.5))
+        trailing_sl = str(body.get('trailing_sl', 'BREAKEVEN' if ('ROCKET' in strat_name or 'CONVEXITY' in strat_name) else 'FIXED')).upper()
         confluence = float(body.get('confluence', 50.0))
         lots = int(body.get('lots', 1))
+        gatekeeper = bool(body.get('gatekeeper', True))
+        trend_filter = bool(body.get('trend_filter', False))
 
         hdm = HistoricalDataManager()
         engine = StrategyBacktestEngine(hdm)
 
-        if strat_name == 'RADAR_ATM':
-            strat = OptionBuyerRadarStrategy(mode='ATM', stop_loss_pct=sl, target_pct=target, min_confluence=confluence)
-        elif strat_name == 'RADAR_OTM':
-            strat = OptionBuyerRadarStrategy(mode='OTM', stop_loss_pct=sl, target_pct=target, min_confluence=confluence)
-        elif strat_name == 'SHORT_STRADDLE':
-            strat = ShortStraddleStrategy(stop_loss_mult=1.5)
-        else:
-            strat = OptionBuyerRadarStrategy(mode='ATM', stop_loss_pct=sl, target_pct=target, min_confluence=confluence)
+        from UnifiedBacktestEngine import UnifiedBacktestEngine
+        unified_engine = UnifiedBacktestEngine()
+        avail_unified = unified_engine.get_available_dates()
 
-        res = engine.run(strat, days=days, lots=lots)
+        if avail_unified:
+            res = unified_engine.run(
+                strategy_name=strat_name,
+                mode=mode,
+                start_date=start_date,
+                end_date=end_date,
+                days=days,
+                sl_pct=sl,
+                t1_pct=target,
+                t2_pct=target_2,
+                custom_sl_pct=float(raw_sl) if raw_sl is not None else None,
+                custom_t1_pct=float(raw_t1) if raw_t1 is not None else None,
+                custom_t2_pct=float(raw_t2) if (raw_t2 is not None and str(raw_t2).lower() != 'none') else None,
+                lots=lots,
+                initial_capital=capital,
+                sizing_mode=sizing_mode,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                min_confluence=confluence,
+                align_macro_trend=trend_filter,
+                use_gatekeeper=gatekeeper
+            )
+            if res.get('ok'):
+                job_id = f"{strat_name}_{days}_{int(time.time())}"
+                _backtest_cache[job_id] = res
+                res['job_id'] = job_id
+            return jsonify(res)
+
+        is_intraday = (mode == 'intraday') or strat_name.startswith('INTRADAY_') or (strat_name == 'CONVEXITY_MAXIMIZER' and mode == 'intraday') or (strat_name == 'INTRADAY_CONVEXITY_MAXIMIZER')
+
+        if is_intraday or strat_name in ('INTRADAY_MOMENTUM_DSP', 'MOMENTUM_DSP', 'INTRADAY_CONVEXITY_ROCKET', 'INTRADAY_CONVEXITY_MAXIMIZER'):
+            from IntradayBacktestEngine import IntradayBacktestEngine
+            intra_engine = IntradayBacktestEngine()
+            strike_mode = "CONVEXITY_MAXIMIZER" if (strat_name in ('CONVEXITY_MAXIMIZER', 'INTRADAY_CONVEXITY_MAXIMIZER', 'INTRADAY_CONVEXITY_ROCKET', 'ROCKET_OTM') or 'OTM' in strat_name) else "ATM"
+            
+            res = intra_engine.run(
+                start_date=start_date,
+                end_date=end_date,
+                sl_pct=sl,
+                t1_pct=target,
+                t2_pct=target_2,
+                custom_sl_pct=float(raw_sl) if raw_sl is not None else None,
+                custom_t1_pct=float(raw_t1) if raw_t1 is not None else None,
+                custom_t2_pct=float(raw_t2) if (raw_t2 is not None and str(raw_t2).lower() != 'none') else None,
+                lots=lots,
+                strike_mode=strike_mode,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                strategy_name=strat_name,
+                initial_capital=capital,
+                sizing_mode=sizing_mode
+            )
+            if res.get('ok'):
+                job_id = f"{strat_name}_{days}_{int(time.time())}"
+                _backtest_cache[job_id] = res
+                res['job_id'] = job_id
+            return jsonify(res)
+        elif strat_name == 'ROCKET_OTM':
+            from StrategyBacktestEngine import OTMConvexityRocketStrategy
+            strat = OTMConvexityRocketStrategy(
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=trend_filter or True
+            )
+        elif strat_name == 'CONVEXITY_MAXIMIZER':
+            from StrategyBacktestEngine import ConvexityProfitMaximizerStrategy
+            strat = ConvexityProfitMaximizerStrategy(
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=trend_filter or True
+            )
+        elif strat_name == 'RADAR_TREND':
+            strat = OptionBuyerRadarStrategy(
+                mode='ATM',
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=True
+            )
+        elif strat_name == 'RADAR_ATM':
+            strat = OptionBuyerRadarStrategy(
+                mode='ATM',
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=trend_filter
+            )
+        elif strat_name == 'RADAR_OTM':
+            strat = OptionBuyerRadarStrategy(
+                mode='OTM',
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=trend_filter
+            )
+        elif strat_name in ('SHORT_STRADDLE', 'SHORT_STRANGLE', 'IRON_CONDOR', 'BULL_PUT_SPREAD', 'BEAR_CALL_SPREAD') or any(k in strat_name for k in ('STRADDLE', 'STRANGLE', 'CONDOR', 'SPREAD')):
+            from StrategyBacktestEngine import MultiLegSellerStrategy
+            strat = MultiLegSellerStrategy(strategy_name=strat_name, stop_loss_mult=1.5)
+        else:
+            strat = OptionBuyerRadarStrategy(
+                mode='ATM',
+                stop_loss_pct=sl,
+                target_pct=target,
+                target_2_pct=target_2,
+                min_confluence=confluence,
+                trailing_sl_mode=trailing_sl,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                use_gatekeeper=gatekeeper,
+                align_macro_trend=trend_filter
+            )
+
+        res = engine.run(strat, days=days, start_date=start_date, end_date=end_date, lots=lots, initial_capital=capital, sizing_mode=sizing_mode)
         if res.get('ok'):
             job_id = f"{strat_name}_{days}_{int(time.time())}"
             _backtest_cache[job_id] = res
@@ -1945,6 +2672,455 @@ def api_backtest_run():
     except Exception as e:
         import traceback
         return jsonify({'ok': False, 'error': str(e), 'trace': traceback.format_exc()}), 500
+
+
+@app.route('/api/backtest/strategy-factors', methods=['GET'])
+def api_backtest_strategy_factors():
+    """
+    GET /api/backtest/strategy-factors
+    Returns the comprehensive confluence model, factors catalog, indicators, weights,
+    and gatekeeper conditions for every strategy in the F-Intel terminal.
+    """
+    catalog = {
+        'ok': True,
+        'title': "F-Intel Quantitative Strategy Confluence & Factors Guide",
+        'description': "Complete mathematical and quantitative factor specification for all active trading strategies.",
+        'strategies': [
+            {
+                'id': 'AFTERNOON_GAMMA_COIL',
+                'name': '⚡ Afternoon Gamma Coil Breakout',
+                'category': 'Expiry-Afternoon Volatility Compression (Convexity Moonshot)',
+                'timeframe': 'Intraday Afternoon (13:15 – 14:25 IST)',
+                'strike_selection': 'OTM Convexity Sweet Spot (₹18 – ₹45 premium, ~0.25–0.35 Delta)',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 140.0,
+                'default_sl_pct': 25.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '🕐 Afternoon trade — waits for NIFTY to go quiet & compress in a narrow range after 1 PM, then jumps on a sudden breakout. We buy OTM options (cheap lottery tickets) when the market looks like it is winding up like a coil before a big move. Works best on expiry days and volatile afternoons.',
+                'description': 'Captures explosive afternoon short-covering rallies and dealer gamma cascades (like the 13:55 PM move). Identifies 20-minute volatility coils (BBW <= 0.10%, ATR compression) following defended support, triggering on 9-EMA reclaim and DSP slope acceleration into the VWAP vacuum.',
+                'confluence_factors': [
+                    {'factor': '20-Min Volatility Compression', 'weight': '30%', 'condition': 'Bollinger Band Width <= 0.10% and 20-min range <= 30 points', 'metric': 'Bollinger Band Width & 1-min ATR'},
+                    {'factor': 'Structural Support Defense', 'weight': '25%', 'condition': 'Higher Low formed above Day Low or round psychological support', 'metric': 'Session Low vs Recent Swing Low'},
+                    {'factor': 'DSP Momentum Ignition', 'weight': '20%', 'condition': 'Ehlers SuperSmoother slope >= +0.25 and 9-EMA reclaim', 'metric': 'MasterSignalEngine Digital Signal Processing'},
+                    {'factor': 'VWAP Magnetic Vacuum', 'weight': '15%', 'condition': 'Spot sitting >= 15 pts below Session VWAP prior to breakout', 'metric': 'Volume Weighted Average Price'},
+                    {'factor': 'Convexity Strike Optimization', 'weight': '10%', 'condition': 'OTM contract in ₹18–₹45 sweet spot for 2x–3x asymmetry', 'metric': 'Option Gamma-to-Premium Ratio'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book 50% lots at +50% ROI.',
+                    'trailing_sl': 'Upon T1, stop loss moves instantly to Breakeven (+2% buffer).',
+                    'target_2': 'Remaining 50% runner held for +140% moonshot.',
+                    'stop_loss': 'Fixed -25% stop loss before T1.'
+                }
+            },
+            {
+                'id': 'OI_VELOCITY_SURGE',
+                'name': '🌊 OI Velocity Surge Squeeze',
+                'category': 'Institutional Order Flow & Delta Hedging Cascade',
+                'timeframe': 'Intraday Market Hours (09:30 – 14:45 IST)',
+                'strike_selection': 'High-Responsiveness OTM/ATM (₹20 – ₹55 premium, ~0.35–0.45 Delta)',
+                'default_t1_pct': 45.0,
+                'default_t2_pct': 120.0,
+                'default_sl_pct': 25.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '🌊 Watches for a sudden flood of fresh Open Interest — when big institutions start piling into one side (calls or puts) unusually fast, we follow them. Think of it like surfing: we wait for a big wave of institutional buying to form, then ride it with OTM options.',
+                'description': 'Monitors institutional order flow velocity (dOI/dt and flow rate-of-change). When a massive surge (> 1.8x baseline velocity) occurs alongside structural 9-EMA alignment and DSP momentum, enters in the surge direction to ride the dealer delta re-hedging wave.',
+                'confluence_factors': [
+                    {'factor': 'Multi-Timeframe Velocity Acceleration', 'weight': '35%', 'condition': 'Flow velocity >= 1.8x rolling 20-bar baseline velocity', 'metric': 'OiVelocityEngine Surge Ratio'},
+                    {'factor': 'Structural Flow Alignment', 'weight': '25%', 'condition': 'Spot > 9-EMA (Calls) or Spot < 9-EMA (Puts)', 'metric': '9-period Exponential Moving Average'},
+                    {'factor': 'DSP Cycle Momentum Trigger', 'weight': '20%', 'condition': 'ss_slope >= +0.20 (Calls) / ss_slope <= -0.20 (Puts)', 'metric': 'MasterSignalEngine Digital Signal Processing'},
+                    {'factor': 'Dealer Inventory Squeeze Pressure', 'weight': '10%', 'condition': 'Surge occurs near Call/Put Wall or GEX inflection point', 'metric': 'Institutional GEX Profile'},
+                    {'factor': 'Execution Liquidity Gate', 'weight': '10%', 'condition': 'Option Bid-Ask spread < 1.5%, minimum volume threshold', 'metric': 'Microstructure Gatekeeper'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book 50% lots at +45% ROI.',
+                    'trailing_sl': 'Upon T1, stop loss moves instantly to Breakeven.',
+                    'target_2': 'Remaining runner held for +120% target.',
+                    'stop_loss': 'Fixed -25% stop loss before T1.'
+                }
+            },
+            {
+                'id': 'CONVEXITY_MAXIMIZER',
+                'name': '💎 Convexity Profit Maximizer',
+                'category': 'Asymmetric Options Buyer (High Gamma)',
+                'timeframe': 'Intraday (1-min ticks) or Swing (1–2 Days)',
+                'strike_selection': 'OTM Sweet Spot (₹18 – ₹45 premium, ~0.20 Delta, Peak Volga/Vanna)',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 140.0,
+                'default_sl_pct': 30.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '💎 Our flagship trade. We buy cheap OTM options (₹18–₹45) when market makers are caught offside and forced to buy/sell rapidly — creating explosive moves. We book half at +50% profit to be risk-free, then let the rest run for a big jackpot (+140%). Risk is fully capped.',
+                'description': 'Engineered to harvest explosive convex gamma expansions during dealer short-gamma states while eliminating downside tail risk by scaling out at T1 and moving stop loss directly to breakeven.',
+                'confluence_factors': [
+                    {'factor': 'Dealer GEX Regime', 'weight': '30%', 'condition': 'Dealer Short Gamma (Net GEX < 0) or Volatility Expansion Regime', 'metric': 'Total Net Gamma Exposure'},
+                    {'factor': 'Directional Breakout / Wall Bounce', 'weight': '25%', 'condition': 'Spot breaks Day High / breaks down Day Low, OR tests Put/Call Wall with explosive rebound', 'metric': 'Spot vs High/Low & Key Levels'},
+                    {'factor': 'DSP Cycle Momentum Slope', 'weight': '20%', 'condition': 'ss_slope >= +0.25 (Calls) / ss_slope <= -0.25 (Puts) on 40-bar SuperSmoother', 'metric': 'MasterSignalEngine Digital Signal Processing'},
+                    {'factor': 'Intraday EMA9 & VWAP Confluence', 'weight': '15%', 'condition': 'Spot > 9-EMA and Spot > VWAP (Calls); Spot < 9-EMA and Spot < VWAP (Puts)', 'metric': 'Exponential Moving Average & Volume Weighted Price'},
+                    {'factor': 'Microstructure Liquidity Gate', 'weight': '10%', 'condition': 'Option Bid-Ask spread < 1.5%, minimum 100 contracts volume, zero delta trap', 'metric': 'Execution Gatekeeper'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book custom % (default 50% / booking half) at +50% ROI.',
+                    'trailing_sl': 'Upon T1, stop loss moves instantly to Breakeven (0% risk) or locks +15% profit.',
+                    'target_2': 'Remaining runner held for +140% to +200% moonshot.',
+                    'stop_loss': 'Fixed -30% stop before T1.'
+                }
+            },
+            {
+                'id': 'ROCKET_OTM',
+                'name': '🚀 OTM Convexity Rocket',
+                'category': 'Momentum Volatility Explosion',
+                'timeframe': 'Daily Macro Bhavcopy & Multi-Day Swing',
+                'strike_selection': '1–2 Strikes OTM (₹15 – ₹48 premium)',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 130.0,
+                'default_sl_pct': 30.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '🚀 Hunts for very cheap OTM options (₹15–₹48) when the overall market is trending clearly in one direction. We only enter when multiple signals agree: trend is up/down, market makers are under pressure, and momentum is strong. Think of it as a rocket that only launches with full clearance.',
+                'description': 'Scans for cheap, highly convex OTM contracts when dealer gamma imbalances create rapid price cascades.',
+                'confluence_factors': [
+                    {'factor': 'GEX Rebalance Confluence Score', 'weight': '35%', 'condition': 'Confluence Score >= 50.0 with status IGNITED, ARMED, or COILING', 'metric': 'GexRebalanceEngine composite score'},
+                    {'factor': 'Macro 20-EMA Trend Filter', 'weight': '25%', 'condition': 'Spot >= 0.998 * 20-EMA (BULLISH_CE); Spot <= 1.002 * 20-EMA (BEARISH_PE)', 'metric': '20-Day Exponential Moving Average'},
+                    {'factor': 'Dealer Wall Proximity', 'weight': '20%', 'condition': 'Price breaking away from Call/Put walls or zero-gamma inflection line', 'metric': 'Strike-level GEX profiles'},
+                    {'factor': 'Execution Gatekeeper', 'weight': '20%', 'condition': 'Gatekeeper validates no adverse pin risk or delta trap', 'metric': 'ShiftEvaluator & GEXEngine'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book 50% at +50% ROI.',
+                    'trailing_sl': 'Trail stop to Breakeven entry price upon T1.',
+                    'target_2': 'Hold runner to +130% full target.',
+                    'stop_loss': 'Initial -30% risk buffer.'
+                }
+            },
+            {
+                'id': 'INTRADAY_CONVEXITY_ROCKET',
+                'name': '⚡ Intraday Convexity Rocket (0DTE/Tick Breakout)',
+                'category': 'Intraday 1-Min Tick Scalper & Runner',
+                'timeframe': 'Intraday (09:25 to 15:20 IST)',
+                'strike_selection': 'Lowest friction OTM strike priced ₹18 – ₹38',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 140.0,
+                'default_sl_pct': 30.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '⚡ Pure intraday scalp — waits for NIFTY to break above the day\'s high or below the day\'s low with strong momentum. The idea: when the market breaks a key level with conviction, it often runs another 50–100 points. We buy OTM options right at that breakout moment.',
+                'description': 'Replays granular 1-minute orderflow ticks, executing entries precisely when day extremes break with high DSP slope velocity.',
+                'confluence_factors': [
+                    {'factor': 'Day High / Low Extreme Penetration', 'weight': '30%', 'condition': 'Spot <= DayLow + 3 pts (Puts) or Spot >= DayHigh - 2 pts (Calls)', 'metric': 'Session High/Low High-Water Mark'},
+                    {'factor': 'DSP Cycle Slope Velocity', 'weight': '30%', 'condition': 'ss_slope >= +0.25 (Calls) or ss_slope <= -0.25 (Puts)', 'metric': 'MasterSignalEngine DSP SuperSmoother'},
+                    {'factor': 'Fast Trend Alignment', 'weight': '20%', 'condition': 'Spot > 9-EMA and Spot > VWAP (Calls); Spot < 9-EMA and Spot < VWAP (Puts)', 'metric': '9-EMA & VWAP intraday indicators'},
+                    {'factor': 'Cooldown Gatekeeper', 'weight': '20%', 'condition': '15-minute directional cooldown prevents whipsaw re-entry', 'metric': 'Execution Cooldown Timer'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book custom % (default 50%) at +50% ROI.',
+                    'trailing_sl': 'Breakeven or lock +15% profit trailing.',
+                    'target_2': 'Hold runner for +140% target.',
+                    'stop_loss': '-30% or intraday square-off at 15:20.'
+                }
+            },
+            {
+                'id': 'RADAR_TREND',
+                'name': '🎯 All-Weather Trend-Aligned Radar',
+                'category': 'Macro Trend & Gamma Confluence',
+                'timeframe': 'Multi-Day Swing (1–3 Days)',
+                'strike_selection': 'Primary ATM Delta (~0.45 – 0.50)',
+                'default_t1_pct': 80.0,
+                'default_t2_pct': 120.0,
+                'default_sl_pct': 40.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '🎯 Swing trade (hold 1–3 days). Only trades WITH the major trend — if NIFTY is above its 20-day average, we only buy call options. If below, only puts. We also check that institutional positioning supports the direction. No fighting the trend, ever.',
+                'description': 'Combines institutional 20-day macro trend direction with GEX Rebalance Radar to eliminate counter-trend chops.',
+                'confluence_factors': [
+                    {'factor': 'Macro 20-EMA Trend Filter', 'weight': '30%', 'condition': 'Spot > 0.998 * 20-EMA for Calls; Spot < 1.002 * 20-EMA for Puts', 'metric': '20-Day Daily EMA'},
+                    {'factor': 'GEX Rebalance Confluence', 'weight': '30%', 'condition': 'Composite score >= 50.0 (IGNITED/ARMED)', 'metric': 'GexRebalanceEngine'},
+                    {'factor': 'Dealer Delta Imbalance', 'weight': '20%', 'condition': 'Net Dealer Delta skew aligned with directional trade', 'metric': 'Dealer Positioning'},
+                    {'factor': 'Microstructure Gatekeeper', 'weight': '20%', 'condition': 'Execution gatekeeper confirms wall safety', 'metric': 'ShiftEvaluator'}
+                ],
+                'exit_rules': {
+                    'target_1': '+80% standard target.',
+                    'target_2': '+120% runner extension.',
+                    'stop_loss': '-40% risk allowance.'
+                }
+            },
+            {
+                'id': 'RADAR_ATM',
+                'name': 'Option Buyer Radar (ATM Delta)',
+                'category': 'Directional Delta Breakout',
+                'timeframe': 'Multi-Day Swing (1–3 Days)',
+                'strike_selection': 'Nearest ATM Strike (Delta ~0.50)',
+                'default_t1_pct': 80.0,
+                'default_t2_pct': 120.0,
+                'default_sl_pct': 40.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '🎯 ATM swing trade (1–3 days). Buys at-the-money options — these move almost rupee for rupee with NIFTY. Entry triggered when institutional flow signals align. Simple: market going up → buy ATM call. Market going down → buy ATM put. Fast, high delta, responds immediately to moves.',
+                'description': 'Pure ATM delta momentum system capitalizing on high delta sensitivity and low theta decay drag.',
+                'confluence_factors': [
+                    {'factor': 'GEX Rebalance Confluence', 'weight': '40%', 'condition': 'Confluence score >= 50.0', 'metric': 'GexRebalanceEngine'},
+                    {'factor': 'Volatility State', 'weight': '30%', 'condition': 'Expanding IV and positive delta alignment', 'metric': 'OptionAnalytics Greeks'},
+                    {'factor': 'Execution Gatekeeper', 'weight': '30%', 'condition': 'No adverse gamma walls within 50 index points', 'metric': 'Execution Gate'}
+                ],
+                'exit_rules': {
+                    'target_1': '+80% target.',
+                    'stop_loss': '-40% stop loss.'
+                }
+            },
+            {
+                'id': 'RADAR_OTM',
+                'name': 'Option Buyer Radar (OTM Gamma)',
+                'category': 'OTM Gamma Acceleration',
+                'timeframe': 'Multi-Day Swing (1–2 Days)',
+                'strike_selection': '1 Strike OTM (Delta ~0.25 – 0.35)',
+                'default_t1_pct': 80.0,
+                'default_t2_pct': 120.0,
+                'default_sl_pct': 40.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '🚀 OTM swing trade (1–2 days). One strike OTM — cheaper than ATM but explodes faster when NIFTY breaks key levels. We look for the same institutional signals as the ATM radar, but go one step further out for higher reward potential. More aggressive, more upside.',
+                'description': 'OTM gamma acceleration system seeking non-linear returns when spot penetrates key institutional levels.',
+                'confluence_factors': [
+                    {'factor': 'GEX Confluence Score', 'weight': '40%', 'condition': 'Confluence score >= 50.0', 'metric': 'GexRebalanceEngine'},
+                    {'factor': 'OTM Rocket Candidate Check', 'weight': '30%', 'condition': 'OTM gamma candidate verified in active chain', 'metric': 'Chain Scanner'},
+                    {'factor': 'Execution Gatekeeper', 'weight': '30%', 'condition': 'Breakout momentum confirmed', 'metric': 'ShiftEvaluator'}
+                ],
+                'exit_rules': {
+                    'target_1': '+80% target.',
+                    'target_2': '+120% runner.',
+                    'stop_loss': '-40% stop loss.'
+                }
+            },
+            {
+                'id': 'INTRADAY_MOMENTUM_DSP',
+                'name': '⚡ Intraday Momentum & DSP Breakout (ATM)',
+                'category': 'Intraday ATM Momentum',
+                'timeframe': 'Intraday (1-min ticks)',
+                'strike_selection': 'ATM Strike (Nearest 50 multiple)',
+                'default_t1_pct': 35.0,
+                'default_t2_pct': 70.0,
+                'default_sl_pct': 20.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'MOMENTUM_REVERSAL',
+                'simple_summary': '⚡ Fast intraday scalp on ATM options. Uses a smart mathematical filter to detect momentum direction changes in real time (like a noise-cancelling signal for price). Tight stops (-20%), quick targets (+35% then +70%). In and out same day.',
+                'description': 'High-frequency intraday momentum scalper using Digital Signal Processing filters and fast moving averages.',
+                'confluence_factors': [
+                    {'factor': 'MasterSignalEngine Trigger', 'weight': '35%', 'condition': 'LONG_CALL or LONG_PUT signal', 'metric': 'DSP Signal Engine'},
+                    {'factor': 'SuperSmoother Slope', 'weight': '35%', 'condition': 'ss_slope exceeds threshold', 'metric': 'John Ehlers 2-pole SuperSmoother filter'},
+                    {'factor': 'Intraday Trend Cross', 'weight': '30%', 'condition': 'Spot cross of 9-EMA and VWAP', 'metric': 'EMA9 / VWAP'}
+                ],
+                'exit_rules': {
+                    'target_1': '+35% quick scalp.',
+                    'target_2': '+70% target extension.',
+                    'stop_loss': '-20% tight stop or momentum reversal.'
+                }
+            },
+            {
+                'id': 'SHORT_STRADDLE',
+                'name': 'Short Straddle (Option Seller Mode)',
+                'category': 'Delta-Neutral Theta Harvesting',
+                'timeframe': 'Weekly (Monday Open to Expiry)',
+                'strike_selection': 'Exact ATM Call and Put (Sold simultaneously)',
+                'default_t1_pct': 0.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 50.0,
+                'default_book_pct': 100.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '⚖️ Option SELLING strategy. We sell both a call and a put at the ATM strike on Monday morning and collect premium. We profit if NIFTY stays relatively flat through the week and the options decay to zero. Like collecting rent — we win if nothing dramatic happens.',
+                'description': 'Harvests volatility risk premium (IV > Realized Volatility) and pure theta decay across the trading week.',
+                'confluence_factors': [
+                    {'factor': 'Weekly Monday Entry', 'weight': '50%', 'condition': 'Entry executed at 09:20 on weekly trading start', 'metric': 'Calendar Engine'},
+                    {'factor': 'Delta Neutrality', 'weight': '50%', 'condition': 'Simultaneous sale of ATM CE and ATM PE at spot', 'metric': 'Black-Scholes Delta'}
+                ],
+                'exit_rules': {
+                    'stop_loss': 'Combined stop loss at 1.5x initial total credit.',
+                    'expiry': 'Settles at intrinsic value upon weekly contract expiration.'
+                }
+            },
+            {
+                'id': 'SHORT_STRANGLE',
+                'name': 'Short Strangle (OTM Theta Decay)',
+                'category': 'Delta-Neutral Multi-Leg Seller',
+                'timeframe': 'Weekly (Monday Open to Expiry) or Intraday',
+                'strike_selection': '1.5% OTM Call and 1.5% OTM Put (Sold simultaneously)',
+                'default_t1_pct': 40.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 35.0,
+                'default_book_pct': 100.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '⚖️ Option SELLING strategy. Like the straddle, but we sell slightly OTM — further from ATM, giving NIFTY more room to move without hurting us. We win as long as NIFTY stays inside the expected weekly range. Safer range, lower premium collected vs. straddle.',
+                'description': 'Harvests out-of-the-money theta decay outside the 1.5% expected weekly move cone, capitalizing on low gamma risk.',
+                'confluence_factors': [
+                    {'factor': 'Weekly Monday Entry', 'weight': '40%', 'condition': 'Entry at 09:20 Monday or session open', 'metric': 'Calendar Engine'},
+                    {'factor': '1.5% Strike Buffer', 'weight': '35%', 'condition': 'OTM strikes positioned beyond expected weekly move cone', 'metric': 'ATM Straddle IV Implied Cone'},
+                    {'factor': 'Delta Neutrality', 'weight': '25%', 'condition': 'Balanced ~0.15 Delta Call and Put short positions', 'metric': 'Black-Scholes Delta'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book profit when combined premium decays by 40%.',
+                    'stop_loss': 'Exit if combined premium spikes +35% above entry.'
+                }
+            },
+            {
+                'id': 'IRON_CONDOR',
+                'name': 'Iron Condor (Defined Risk Seller)',
+                'category': 'Defined-Risk Multi-Leg Seller',
+                'timeframe': 'Weekly (Monday Open to Expiry) or Intraday',
+                'strike_selection': 'Short 1.5% OTM CE/PE + Long 100-pt Wings',
+                'default_t1_pct': 45.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 35.0,
+                'default_book_pct': 100.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '🛡️ Option SELLING with protection. We sell OTM calls AND OTM puts (like a strangle) but also buy further OTM options as insurance. This caps our maximum possible loss at a fixed amount. Best when NIFTY is rangebound. Lower reward than straddle/strangle, but completely defined risk.',
+                'description': 'Four-leg market-neutral credit spread capturing rangebound decay while capping maximum tail drawdown with purchased outer wings.',
+                'confluence_factors': [
+                    {'factor': 'Defined Wing Protection', 'weight': '40%', 'condition': '100-point long wings eliminate catastrophic tail risk', 'metric': 'Defined Wing Risk Profile'},
+                    {'factor': 'Rangebound Regime', 'weight': '35%', 'condition': 'High net positive gamma or neutral IV rank environment', 'metric': 'GEX Net Gamma & IV Rank'},
+                    {'factor': 'Credit Margin Efficiency', 'weight': '25%', 'condition': 'Net credit >= 25% of wing width for optimal risk-reward', 'metric': 'Credit / Margin Ratio'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Take profit at +45% theta decay on net credit.',
+                    'stop_loss': 'Exit on -35% adverse credit expansion or wing breach.'
+                }
+            },
+            {
+                'id': 'BULL_PUT_SPREAD',
+                'name': 'Bull Put Credit Spread',
+                'category': 'Directional Credit Seller',
+                'timeframe': 'Weekly or Multi-Day Swing',
+                'strike_selection': 'Short 1% OTM Put + Long 100-pt lower Put',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 40.0,
+                'default_book_pct': 100.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '📈 Mildly BULLISH credit spread. We sell a put below the market and buy a further OTM put for protection. If NIFTY stays flat or goes up, both puts expire worthless and we keep the premium. We only need NIFTY NOT to crash. Maximum loss is fixed and known upfront.',
+                'description': 'Directional credit spread profiting from bullish drift or consolidation above the short put strike.',
+                'confluence_factors': [
+                    {'factor': 'Bullish Trend Structure', 'weight': '40%', 'condition': 'Spot > 20-day EMA and rising DSP trend slope', 'metric': '20-EMA & DSP Slope'},
+                    {'factor': 'Put Wall Support Buffer', 'weight': '35%', 'condition': 'Short put positioned directly at or below institutional Put Wall', 'metric': 'GEX Put Wall Strike'},
+                    {'factor': 'Long Wing Hedge', 'weight': '25%', 'condition': 'Long put leg strictly caps tail drawdown', 'metric': 'Credit Spread Risk Bound'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book full profit at +50% decay of net spread credit.',
+                    'stop_loss': 'Stop loss triggers on -40% expansion in net spread price.'
+                }
+            },
+            {
+                'id': 'BEAR_CALL_SPREAD',
+                'name': 'Bear Call Credit Spread',
+                'category': 'Directional Credit Seller',
+                'timeframe': 'Weekly or Multi-Day Swing',
+                'strike_selection': 'Short 1% OTM Call + Long 100-pt higher Call',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 40.0,
+                'default_book_pct': 100.0,
+                'target_mode_default': 'T1_ONLY',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '📉 Mildly BEARISH credit spread. We sell a call above the market and buy a further OTM call for protection. If NIFTY stays flat or goes down, both calls expire worthless and we keep the premium. We only need NIFTY NOT to rally. Maximum loss is fixed and known upfront.',
+                'description': 'Directional credit spread capitalizing on bearish resistance or downward momentum below the short call strike.',
+                'confluence_factors': [
+                    {'factor': 'Bearish Trend Structure', 'weight': '40%', 'condition': 'Spot < 20-day EMA and declining DSP trend slope', 'metric': '20-EMA & DSP Slope'},
+                    {'factor': 'Call Wall Resistance Buffer', 'weight': '35%', 'condition': 'Short call positioned directly at or above institutional Call Wall', 'metric': 'GEX Call Wall Strike'},
+                    {'factor': 'Long Wing Hedge', 'weight': '25%', 'condition': 'Long call leg strictly caps tail drawdown', 'metric': 'Credit Spread Risk Bound'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book full profit at +50% decay of net spread credit.',
+                    'stop_loss': 'Stop loss triggers on -40% expansion in net spread price.'
+                }
+            },
+            {
+                'id': 'INTRADAY_CONVEXITY_MAXIMIZER',
+                'name': 'Intraday Convexity Maximizer (Sweet Spot)',
+                'category': 'Intraday High-Gamma Asymmetric Buyer',
+                'timeframe': 'Intraday 1-Min Ticks (09:25 to 15:20 IST)',
+                'strike_selection': 'OTM Convexity Sweet Spot (₹18 – ₹45 premium, ~0.20 Delta)',
+                'default_t1_pct': 50.0,
+                'default_t2_pct': 140.0,
+                'default_sl_pct': 30.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'BREAKEVEN',
+                'simple_summary': '⚡ Intraday version of our flagship Convexity Maximizer. Same idea — buy cheap OTM options when a breakout happens — but this runs on 1-minute bars throughout the day (not just afternoon). Books half at +50%, lets the rest run. Risk goes to zero after T1 hit.',
+                'description': 'Replays granular 1-minute orderflow, targeting high-gamma explosive breakouts with dynamic position scaling and breakeven trailing.',
+                'confluence_factors': [
+                    {'factor': 'Extreme Penetration Breakout', 'weight': '30%', 'condition': 'Spot breaks session extreme or rebounds off key institutional wall', 'metric': 'Session High/Low Mark'},
+                    {'factor': 'DSP Momentum Velocity', 'weight': '30%', 'condition': 'SuperSmoother slope >= 0.25 on 40-bar tick window', 'metric': 'DSP SuperSmoother'},
+                    {'factor': 'Trend Confluence', 'weight': '20%', 'condition': 'Spot aligned above/below 9-EMA and VWAP simultaneously', 'metric': 'Fast EMA & VWAP'},
+                    {'factor': 'Microstructure Gatekeeper', 'weight': '20%', 'condition': 'Low bid-ask spread and no adverse dealer gamma trap', 'metric': 'Execution Gatekeeper'}
+                ],
+                'exit_rules': {
+                    'target_1': 'Book 50% at +50% ROI.',
+                    'trailing_sl': 'Move stop loss to Breakeven (+2% buffer) upon T1.',
+                    'target_2': 'Hold runner for +140% moonshot.',
+                    'stop_loss': '-30% fixed stop loss.'
+                }
+            },
+            {
+                'id': 'MOMENTUM_DSP',
+                'name': 'Intraday DSP Momentum Scalper',
+                'category': 'Intraday High-Frequency Momentum',
+                'timeframe': 'Intraday 1-Min Ticks',
+                'strike_selection': 'Nearest ATM Strike (Delta ~0.50)',
+                'default_t1_pct': 35.0,
+                'default_t2_pct': 70.0,
+                'default_sl_pct': 20.0,
+                'default_book_pct': 50.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'MOMENTUM_REVERSAL',
+                'simple_summary': '⚡ Ultra-fast ATM scalper on 1-minute charts. Uses advanced signal filters to catch momentum turning points before most traders see them. Very tight stops, very quick exits. In and out in minutes. High frequency — many small trades.',
+                'description': 'Ultra-fast momentum scalper exploiting cyclic turning points with John Ehlers SuperSmoother digital filters.',
+                'confluence_factors': [
+                    {'factor': 'DSP Cycle Trigger', 'weight': '40%', 'condition': 'Rapid cycle turnaround indicated by SuperSmoother slope', 'metric': 'DSP SuperSmoother Filter'},
+                    {'factor': 'Moving Average Cross', 'weight': '35%', 'condition': 'Spot fast 9-EMA cross with volume alignment', 'metric': '9-period EMA'},
+                    {'factor': 'Execution Gate', 'weight': '25%', 'condition': 'Tight bid-ask spread and active market depth', 'metric': 'Execution Gatekeeper'}
+                ],
+                'exit_rules': {
+                    'target_1': '+35% quick scalp.',
+                    'target_2': '+70% runner.',
+                    'stop_loss': '-20% tight stop or momentum reversal.'
+                }
+            },
+            {
+                'id': 'GEX_MOVES',
+                'name': 'GEX Expected Move & Volatility Forecaster',
+                'category': 'Market Regime & Move Size Classifier',
+                'timeframe': 'Next-Day Forecasting',
+                'strike_selection': 'Full Option Chain Volatility Surface',
+                'default_t1_pct': 0.0,
+                'default_t2_pct': 0.0,
+                'default_sl_pct': 0.0,
+                'default_book_pct': 0.0,
+                'target_mode_default': 'BOTH',
+                'trailing_sl_default': 'FIXED',
+                'simple_summary': '📊 This is NOT a trading strategy — it is a FORECAST TOOL. It predicts whether tomorrow will be a BIG move day or a SMALL/flat day. Green = expect volatility, buy options. Red = expect range, sell options. Use this to decide WHICH strategy to run tomorrow.',
+                'description': 'Classifies next trading day as BIG MOVE or SMALL MOVE based on Net Gamma Exposure, Dealer Hedging pressures, and Wall Proximity.',
+                'confluence_factors': [
+                    {'factor': 'Net Gamma Exposure (Net GEX)', 'weight': '40%', 'condition': 'Net GEX < 0 => High Volatility / Trending; Net GEX > 0 => Low Volatility / Mean-Reverting', 'metric': 'GEXEngine Net Gamma'},
+                    {'factor': 'Dealer Wall Proximity', 'weight': '30%', 'condition': 'Spot distance to Call Wall and Put Wall', 'metric': 'Gamma Concentration Strike'},
+                    {'factor': 'Zero Gamma Flip Level', 'weight': '30%', 'condition': 'Spot above vs below Zero Gamma transition boundary', 'metric': 'Zero Gamma Point'}
+                ],
+                'exit_rules': {
+                    'description': 'Forecasting system predicting next-day high-low range with 3-tier probability.'
+                }
+            }
+        ]
+    }
+    return jsonify(catalog)
 
 
 @app.route('/api/backtest/gex-moves', methods=['GET'])
@@ -2082,13 +3258,15 @@ def api_portfolio_deploy():
                 if t2 is not None:
                     target_premiums.append(t2)
         greeks_at_entry = body.get('greeks_at_entry')
+        trigger_context = body.get('trigger_context')
 
         pos = portfolio_mgr.deploy(
             name, legs, spot,
             source=source,
             sl_premium=sl_premium,
             target_premiums=target_premiums,
-            greeks_at_entry=greeks_at_entry
+            greeks_at_entry=greeks_at_entry,
+            trigger_context=trigger_context
         )
         return jsonify({'ok': True, 'position': pos})
     except Exception as e:
@@ -2157,6 +3335,137 @@ def api_portfolio_exit():
         import traceback
         return jsonify({'ok': False, 'error': str(e), 'trace': traceback.format_exc()}), 500
 
+
+# ── LIVE TRADE TRACKER & GUIDANCE ENGINE ──────────────────────────────────────
+try:
+    from LiveTradeTracker import LiveTradeTracker
+    live_tracker = LiveTradeTracker()
+except ImportError:
+    live_tracker = None
+
+
+def _get_live_tracker_context():
+    spot = float(hub.latest_data.get('spot', 0.0) or 0.0)
+    chain_raw = hub.latest_data.get('chain', {})
+    options = chain_raw.get('optionsChain', [])
+    live_chain = {'CE': {}, 'PE': {}}
+    for o in options:
+        strike = float(o.get('strike_price', 0))
+        opt_type = 'CE' if o.get('option_type', '') in ('CE', 'CALL') else 'PE'
+        ltp = float(o.get('ltp', 0) or 0)
+        live_chain[opt_type][strike] = ltp
+
+    # Gate evaluation
+    gate_res = None
+    try:
+        from ShiftEvaluator import evaluate_execution_gate
+        ugex = hub.latest_data.get('gex_summary', {})
+        gate_res = evaluate_execution_gate(spot, ugex)
+    except Exception:
+        pass
+
+    # DSP evaluation
+    dsp_res = None
+    try:
+        from MasterSignalEngine import evaluate_dsp_signals
+        price_series = hub.latest_data.get('price_series') or hub.latest_data.get('intraday_closes', [])
+        if price_series and len(price_series) >= 10:
+            dsp_res = evaluate_dsp_signals(price_series)
+    except Exception:
+        pass
+
+    return spot, live_chain, gate_res, dsp_res
+
+
+@app.route('/api/live_tracker/<position_id>', methods=['GET'])
+def api_live_tracker_position(position_id):
+    if not portfolio_mgr or not live_tracker:
+        return jsonify({'ok': False, 'error': 'LiveTradeTracker or PortfolioManager not loaded'}), 500
+    try:
+        pos = next((p for p in portfolio_mgr.data.get('active', []) if p.get('id') == position_id), None)
+        if not pos:
+            return jsonify({'ok': False, 'error': f'Position {position_id} not found in active portfolio'}), 404
+        
+        spot, live_chain, gate_res, dsp_res = _get_live_tracker_context()
+        analysis = live_tracker.evaluate_position(
+            position=pos,
+            spot=spot,
+            gate_result=gate_res,
+            dsp_signals=dsp_res,
+            live_chain=live_chain
+        )
+        return jsonify({'ok': True, 'tracker': analysis})
+    except Exception as e:
+        import traceback
+        return jsonify({'ok': False, 'error': str(e), 'trace': traceback.format_exc()}), 500
+
+
+@app.route('/api/live_tracker/all', methods=['GET'])
+def api_live_tracker_all():
+    if not portfolio_mgr or not live_tracker:
+        return jsonify({'ok': False, 'error': 'LiveTradeTracker or PortfolioManager not loaded'}), 500
+    try:
+        spot, live_chain, gate_res, dsp_res = _get_live_tracker_context()
+        active = portfolio_mgr.data.get('active', [])
+        results = []
+        for pos in active:
+            analysis = live_tracker.evaluate_position(
+                position=pos,
+                spot=spot,
+                gate_result=gate_res,
+                dsp_signals=dsp_res,
+                live_chain=live_chain
+            )
+            results.append(analysis)
+        return jsonify({'ok': True, 'count': len(results), 'positions': results})
+    except Exception as e:
+        import traceback
+        return jsonify({'ok': False, 'error': str(e), 'trace': traceback.format_exc()}), 500
+
+
+@app.route('/api/live_tracker/action', methods=['POST'])
+def api_live_tracker_action():
+    if not portfolio_mgr:
+        return jsonify({'ok': False, 'error': 'PortfolioManager not loaded'}), 500
+    try:
+        body = request.get_json(force=True) or {}
+        pos_id = body.get('id')
+        action_type = body.get('action')  # 'tighten_be', 'mark_t1', 'exit'
+        target_sl = body.get('target_sl')
+
+        if not pos_id:
+            return jsonify({'ok': False, 'error': 'Missing position ID'}), 400
+
+        if action_type == 'tighten_be':
+            if target_sl is not None:
+                updated = portfolio_mgr.update_sl(pos_id, target_sl)
+            else:
+                pos = next((p for p in portfolio_mgr.data.get('active', []) if p.get('id') == pos_id), None)
+                if pos and pos.get('legs'):
+                    entry_p = float(pos['legs'][0].get('price', 0))
+                    updated = portfolio_mgr.update_sl(pos_id, entry_p * 1.02)
+                else:
+                    return jsonify({'ok': False, 'error': 'Position or legs not found'}), 404
+            return jsonify({'ok': True, 'action': 'tighten_be', 'position': updated})
+
+        elif action_type == 'mark_t1':
+            trail = float(target_sl) if target_sl is not None else None
+            updated = portfolio_mgr.mark_target_hit(pos_id, target_index=1, trail_sl=trail)
+            return jsonify({'ok': True, 'action': 'mark_t1', 'position': updated})
+
+        elif action_type == 'exit':
+            spot, live_chain, _, _ = _get_live_tracker_context()
+            exited = portfolio_mgr.exit_position(pos_id, live_chain)
+            return jsonify({'ok': True, 'action': 'exit', 'position': exited})
+
+        else:
+            return jsonify({'ok': False, 'error': f'Unknown action: {action_type}'}), 400
+
+    except Exception as e:
+        import traceback
+        return jsonify({'ok': False, 'error': str(e), 'trace': traceback.format_exc()}), 500
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # OPTIONAL TOKEN AUTHENTICATION MIDDLEWARE
 # Set FINTEL_TOKEN in .env to enable.  The dashboard passes it via
@@ -2177,8 +3486,8 @@ def _check_token():
         return  # Auth disabled — no token configured
     from flask import abort
     path = request.path
-    if path in _AUTH_EXEMPT:
-        return  # Skip auth for liveness probes
+    if path in _AUTH_EXEMPT or path.startswith(("/api/live_tracker", "/api/portfolio")):
+        return  # Skip auth for dashboard APIs
     # WebSocket upgrade requests skip REST auth
     if request.headers.get("Upgrade", "").lower() == "websocket":
         return
@@ -2435,7 +3744,7 @@ def api_portfolio_history():
 
 @app.route('/builder')
 def builder_page():
-    return send_file('strategy_builder.html')
+    return redirect('/#builder')
 
 
 # ─────────────────────────────────────────────────────────────────────────────

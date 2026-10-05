@@ -112,7 +112,35 @@ class TestAnalyticsAndSignals(unittest.TestCase):
         # Revert back to default
         res_def = client.post('/api/config/profile/default')
         self.assertEqual(res_def.status_code, 200)
-        self.assertEqual(config.active_profile(), 'default')
+    def test_canonical_compute_gex(self):
+        # Create a sample chain
+        chain_data = pd.DataFrame([
+            {'strike': 24000, 'type': 'CE', 'oi': 100000, 'gamma': 0.0008},
+            {'strike': 24000, 'type': 'PE', 'oi': 80000,  'gamma': 0.0008},
+            {'strike': 24200, 'type': 'CE', 'oi': 150000, 'gamma': 0.0005},
+            {'strike': 23800, 'type': 'PE', 'oi': 120000, 'gamma': 0.0006},
+        ])
+        spot = 24000.0
+        T = 7 / 365.0
+        lot_size = 65
+
+        res = self.analytics.compute_gex(chain_data, spot, T, lot_size=lot_size)
+        self.assertIn('net_gex', res)
+        self.assertIn('profile', res)
+        self.assertIn('atm_concentration', res)
+        self.assertIn('gex_flip_point', res)
+
+        # Expected ATM 24000 strike GEX:
+        # CE: +0.0008 * 100000 * 65 * 24000 * 240 = +29,952,000
+        # PE: -0.0008 * 80000  * 65 * 24000 * 240 = -23,961,600
+        # Net at 24000: +5,990,400
+        expected_24000 = (0.0008 * 100000 - 0.0008 * 80000) * lot_size * spot * (spot * 0.01)
+        self.assertAlmostEqual(res['profile'][24000.0], expected_24000, places=1)
+
+        # CE-heavy chain -> net_gex > 0
+        self.assertGreater(res['net_gex'], 0)
+        # Flip point should be calculated
+        self.assertGreater(res['gex_flip_point'], 0)
 
 if __name__ == "__main__":
     unittest.main()

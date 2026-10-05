@@ -139,8 +139,31 @@ class RealizedVolEngine:
             from calculations.StranglePositionSizer import StranglePositionSizer
             self.advanced_vol_engine = AdvancedVolEngine()
             self.strangle_sizer = StranglePositionSizer()
-        except Exception:
-            pass
+        except Exception as _ae:
+            print(f"[RealizedVolEngine] Advanced engines unavailable: {_ae}")
+
+        # ── Warm-start VRP history from disk so z-score works on first cycle ──
+        _csv_candidates = [
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "vol_regime_history.csv"),
+            "vol_regime_history.csv",
+        ]
+        for _csv_path in _csv_candidates:
+            if os.path.exists(_csv_path):
+                try:
+                    import pandas as _pd_init
+                    _df_hist = _pd_init.read_csv(_csv_path)
+                    _vrp_col = next(
+                        (c for c in ['vrp', 'VRP', 'vrp_pct', 'annual_vrp'] if c in _df_hist.columns),
+                        None
+                    )
+                    if _vrp_col:
+                        _loaded = _df_hist[_vrp_col].dropna().tail(252).tolist()
+                        self.vrp_history = _loaded
+                        print(f"[RealizedVolEngine] Warm-started VRP history: {len(_loaded)} readings from {_csv_path}")
+                    break
+                except Exception as _ve:
+                    print(f"[RealizedVolEngine] Could not load VRP history from {_csv_path}: {_ve}")
+
 
     # ── Auth ──────────────────────────────────────────────────────────────
     def _authenticate(self):

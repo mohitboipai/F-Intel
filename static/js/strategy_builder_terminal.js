@@ -1,40 +1,47 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════
- * F-INTEL QUANTITATIVE TERMINAL — STRATEGY BUILDER CONTROLLER
+ * F-INTEL QUANTITATIVE TERMINAL — STRATEGY BUILDER & BACKTEST CONTROLLER
  * ═══════════════════════════════════════════════════════════════════════════
- * High-performance Sensibull-style Strategy Builder & Paper Trading Engine.
+ * High-performance Sensibull-style Strategy Builder & Embedded Backtest Engine.
  * Self-contained & namespaced to prevent collisions with dashboard core.
+ * Clean quantitative terminal UI with pure SVG icons and zero emojis.
  */
 
 window.StrategyBuilder = (function () {
     'use strict';
 
+    // State Variables
     let currentSpot = 0;
     let optionChain = [];
     let strikesList = [];
     let activeLegs = [];
     let debounceTimer = null;
     let lastStrategyName = "Custom Strategy";
+    let lastStrategySource = "MANUAL";
     let activePositionsDict = {};
-    let sdDays = 14;
-    let currentChainView = 'LTP';
+    let currentSelectedPosId = null;
+    let trackerPollTimer = null;
+    let atmLockEnabled = true;
+    let currentMainMode = 'studio'; // 'studio' | 'backtest'
     let initialized = false;
 
+    // Base Chart Layout for Payoff Hero
     const chartLayout = {
         paper_bgcolor: 'rgba(0,0,0,0)',
         plot_bgcolor: 'rgba(0,0,0,0)',
-        font: { color: '#868993', family: 'JetBrains Mono, monospace', size: 10 },
-        margin: { t: 25, r: 20, l: 50, b: 35 },
+        font: { color: '#8b949e', family: 'JetBrains Mono, monospace', size: 10 },
+        margin: { t: 28, r: 25, l: 65, b: 38 },
         xaxis: {
-            gridcolor: 'rgba(255, 255, 255, 0.04)',
+            title: { text: "NIFTY Index Spot", font: { color: "#8b949e", size: 10 } },
+            gridcolor: 'rgba(255, 255, 255, 0.03)',
             zerolinecolor: 'rgba(255, 255, 255, 0.15)',
-            tickfont: { color: '#868993', size: 10 }
+            tickfont: { color: '#8b949e', size: 10 }
         },
         yaxis: {
-            title: { text: "Profit / Loss (₹)", font: { color: "#00e5ff", size: 10 } },
-            gridcolor: 'rgba(255, 255, 255, 0.04)',
-            zerolinecolor: 'rgba(255, 255, 255, 0.2)',
-            tickfont: { color: '#868993', size: 10 }
+            title: { text: "Profit / Loss (₹) [Lot: 65]", font: { color: "#00e5ff", size: 10 } },
+            gridcolor: 'rgba(255, 255, 255, 0.03)',
+            zerolinecolor: 'rgba(255, 255, 255, 0.25)',
+            tickfont: { color: '#8b949e', size: 10 }
         },
         showlegend: true,
         legend: {
@@ -43,11 +50,17 @@ window.StrategyBuilder = (function () {
             y: 1.02,
             xanchor: 'right',
             x: 1,
-            bgcolor: 'rgba(15, 23, 42, 0.6)'
+            bgcolor: 'rgba(15, 18, 25, 0.85)',
+            bordercolor: 'rgba(255, 255, 255, 0.08)',
+            borderwidth: 1,
+            font: { color: '#d1d4dc', size: 10 }
         },
         hovermode: 'x unified'
     };
 
+    /**
+     * Initialize Strategy Builder & Backtest Controller
+     */
     function init() {
         if (initialized) return;
         initialized = true;
@@ -60,43 +73,88 @@ window.StrategyBuilder = (function () {
         setupEventListeners();
         fetchChain();
         fetchPortfolio();
-        fetchWizardHistory();
 
-        // Polling loop
+        // Polling loop for active tab
         setInterval(function () {
             const tabSection = document.getElementById('tab-builder');
             if (tabSection && tabSection.classList.contains('active')) {
-                fetchChain();
-                fetchPortfolio();
+                if (currentMainMode === 'studio') {
+                    fetchChain();
+                    fetchPortfolio();
+                }
             }
         }, 5000);
     }
 
+    /**
+     * Tab activation trigger (called by dashboard_core)
+     */
     function onTabActivated() {
         if (!initialized) {
             init();
         }
         setTimeout(function () {
+            resizeCharts();
+            fetchChain();
+            fetchPortfolio();
+            if (currentSelectedPosId && currentMainMode === 'studio') {
+                startTrackerPolling(currentSelectedPosId);
+            }
+        }, 60);
+    }
+
+    /**
+     * Mode switcher: 'studio' vs 'backtest'
+     */
+    function switchMainMode(mode) {
+        currentMainMode = mode;
+        const studioBtn = document.getElementById('sb-nav-studio-btn');
+        const backtestBtn = document.getElementById('sb-nav-backtest-btn');
+        const studioView = document.getElementById('sb-studio-view');
+        const backtestView = document.getElementById('sb-backtest-view');
+
+        if (studioBtn) studioBtn.classList.toggle('active', mode === 'studio');
+        if (backtestBtn) backtestBtn.classList.toggle('active', mode === 'backtest');
+
+        if (studioView) studioView.style.display = mode === 'studio' ? 'block' : 'none';
+        if (backtestView) backtestView.style.display = mode === 'backtest' ? 'block' : 'none';
+
+        if (mode !== 'studio') {
+            stopTrackerPolling();
+        } else if (currentSelectedPosId) {
+            startTrackerPolling(currentSelectedPosId);
+        }
+
+        setTimeout(resizeCharts, 60);
+    }
+
+    function resizeCharts() {
+        if (currentMainMode === 'studio') {
             const chartDiv = document.getElementById('sb-payoff-chart');
             if (chartDiv && window.Plotly && typeof window.Plotly.Plots.resize === 'function') {
                 window.Plotly.Plots.resize(chartDiv);
             }
-            fetchChain();
-            fetchPortfolio();
-        }, 60);
+        } else {
+            const eqChart = document.getElementById('bt-equity-chart');
+            if (eqChart && window.Plotly && typeof window.Plotly.Plots.resize === 'function') {
+                window.Plotly.Plots.resize(eqChart);
+            }
+            const gexChart = document.getElementById('bt-gex-chart');
+            if (gexChart && window.Plotly && typeof window.Plotly.Plots.resize === 'function') {
+                window.Plotly.Plots.resize(gexChart);
+            }
+        }
     }
 
+    /**
+     * Event Listeners setup for sliders and chips
+     */
     function setupEventListeners() {
         const slideSpot = document.getElementById('sb-slide-spot');
         if (slideSpot) {
             slideSpot.addEventListener('input', function (e) {
                 const v = parseFloat(e.target.value);
-                const tSpot = currentSpot * (1 + v / 100);
-                const valEl = document.getElementById('sb-val-target-spot');
-                if (valEl) {
-                    valEl.innerText = (v > 0 ? '+' : '') + v.toFixed(1) + '% | ' + tSpot.toFixed(0);
-                    valEl.style.color = v >= 0 ? '#00e676' : '#ff3366';
-                }
+                updateSpotShiftUI(v);
                 triggerAnalyze();
             });
         }
@@ -127,6 +185,15 @@ window.StrategyBuilder = (function () {
         }
     }
 
+    function updateSpotShiftUI(v) {
+        const tSpot = currentSpot > 0 ? currentSpot * (1 + v / 100) : 0;
+        const valEl = document.getElementById('sb-val-target-spot');
+        if (valEl) {
+            valEl.innerText = (v > 0 ? '+' : '') + v.toFixed(1) + '% | ' + Math.round(tSpot).toLocaleString('en-IN');
+            valEl.style.color = v > 0 ? '#00e676' : (v < 0 ? '#ff3366' : '#ffffff');
+        }
+    }
+
     function getTimeString(ticks) {
         const totalMinutes = 9 * 60 + 15 + ticks * 15;
         const h = Math.floor(totalMinutes / 60);
@@ -134,26 +201,77 @@ window.StrategyBuilder = (function () {
         return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
     }
 
-    function switchSubTab(tabId) {
-        document.querySelectorAll('.sb-subtab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.sb-subtab-content').forEach(c => c.classList.remove('active'));
+    /**
+     * Quick Spot Shift Chips Handler
+     */
+    function setSpotShift(pct) {
+        const slide = document.getElementById('sb-slide-spot');
+        if (slide) slide.value = pct;
+        updateSpotShiftUI(pct);
 
-        const btn = document.querySelector(`.sb-subtab-btn[data-subtab="${tabId}"]`);
-        if (btn) btn.classList.add('active');
+        document.querySelectorAll('.sb-quick-chips .sb-chip-btn').forEach(btn => btn.classList.remove('active'));
+        const chip = document.getElementById(`sb-chip-spot-${pct}`);
+        if (chip) chip.classList.add('active');
 
-        const content = document.getElementById(tabId);
-        if (content) content.classList.add('active');
+        triggerAnalyze();
     }
 
-    function setChainView(view) {
-        currentChainView = view;
-        const btnLtp = document.getElementById('sb-view-ltp');
-        const btnGreeks = document.getElementById('sb-view-greeks');
-        if (btnLtp) btnLtp.classList.toggle('active', view === 'LTP');
-        if (btnGreeks) btnGreeks.classList.toggle('active', view === 'GREEKS');
-        renderChain();
+    function resetSimulation() {
+        const slideSpot = document.getElementById('sb-slide-spot');
+        if (slideSpot) slideSpot.value = 0;
+        updateSpotShiftUI(0);
+
+        const slideDate = document.getElementById('sb-slide-date');
+        if (slideDate) {
+            slideDate.value = 0;
+            const valDate = document.getElementById('sb-val-target-date');
+            if (valDate) valDate.innerText = 'T+0D';
+        }
+
+        const slideTime = document.getElementById('sb-slide-time');
+        if (slideTime) {
+            slideTime.value = 25;
+            const valTime = document.getElementById('sb-val-target-time');
+            if (valTime) valTime.innerText = '15:30';
+        }
+
+        document.querySelectorAll('.sb-quick-chips .sb-chip-btn').forEach(btn => btn.classList.remove('active'));
+        const chip0 = document.getElementById('sb-chip-spot-0');
+        if (chip0) chip0.classList.add('active');
+
+        triggerAnalyze();
     }
 
+    /**
+     * ATM Lock & Center ATM Functionality (SVG Powered)
+     */
+    function toggleAtmLock() {
+        atmLockEnabled = !atmLockEnabled;
+        const btn = document.getElementById('sb-btn-atm-lock');
+        if (btn) {
+            btn.classList.toggle('active', atmLockEnabled);
+            const lockSvg = atmLockEnabled
+                ? `<svg class="sb-lock-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`
+                : `<svg class="sb-lock-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>`;
+            btn.innerHTML = `${lockSvg} <span class="sb-lock-label">ATM Lock: ${atmLockEnabled ? 'ON' : 'OFF'}</span>`;
+        }
+        if (atmLockEnabled) {
+            centerAtm();
+        }
+    }
+
+    function centerAtm() {
+        const wrapper = document.querySelector('.sb-chain-wrapper');
+        const atmRow = document.getElementById('sb-row-atm') || document.querySelector('.sb-chain-table tr.atm-row');
+        if (wrapper && atmRow) {
+            const targetScroll = atmRow.offsetTop - (wrapper.clientHeight / 2) + (atmRow.clientHeight / 2);
+            wrapper.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
+        }
+    }
+
+    /**
+     * Fetch Live Option Chain
+     */
     async function fetchChain() {
         try {
             const res = await fetch('/api/chain/live');
@@ -161,7 +279,9 @@ window.StrategyBuilder = (function () {
             if (data.ok) {
                 currentSpot = data.spot || currentSpot;
                 const spotEl = document.getElementById('sb-spot-display');
-                if (spotEl) spotEl.innerText = currentSpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                if (spotEl) {
+                    spotEl.innerText = currentSpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                }
 
                 optionChain = data.options || [];
                 strikesList = [...new Set(optionChain.map(o => o.strike))].sort((a, b) => a - b);
@@ -172,72 +292,88 @@ window.StrategyBuilder = (function () {
                 }
 
                 renderChain();
+
+                if (atmLockEnabled) {
+                    setTimeout(centerAtm, 60);
+                }
             }
         } catch (e) {
             console.error("StrategyBuilder fetchChain error:", e);
         }
     }
 
+    /**
+     * Render Option Chain Greek Waterfall & IV Matrix (No OI columns, pure SVG)
+     * Format: [Call Δ, θ, IV, LTP +B/+S] | STRIKE | [+B/+S Put LTP, IV, θ, Δ]
+     */
     function renderChain() {
         const tbody = document.getElementById('sb-chain-body');
         if (!tbody) return;
         tbody.innerHTML = '';
 
-        const thead = document.querySelector('.sb-chain-table thead tr');
-        if (thead) {
-            if (currentChainView === 'LTP') {
-                thead.innerHTML = '<th>Call OI</th><th>Call Δ</th><th>Call LTP</th><th class="sb-strike-col">Strike</th><th>Put LTP</th><th>Put Δ</th><th>Put OI</th>';
-            } else {
-                thead.innerHTML = '<th>Call Δ</th><th class="sb-strike-col">Strike</th><th>IV</th><th>Put Δ</th><th>Theta</th><th>Vega</th><th>Gamma</th>';
-            }
+        if (!strikesList.length) {
+            tbody.innerHTML = '<tr><td colspan="9" class="sb-empty-cell">No option chain strikes found.</td></tr>';
+            return;
         }
 
-        let spotUpperStrikeIndex = strikesList.findIndex(s => s > currentSpot);
-        if (spotUpperStrikeIndex === -1) spotUpperStrikeIndex = strikesList.length;
+        // Find ATM strike closest to spot
+        const atmStrike = strikesList.reduce((prev, curr) => Math.abs(curr - currentSpot) < Math.abs(prev - currentSpot) ? curr : prev);
 
-        strikesList.forEach((strike, index) => {
-            const isAtm = (index === spotUpperStrikeIndex || (index > 0 && strikesList[index - 1] < currentSpot && strike >= currentSpot));
+        strikesList.forEach((strike) => {
+            const isAtm = (strike === atmStrike);
             const call = optionChain.find(o => o.strike === strike && o.type === 'CE') || {};
             const put = optionChain.find(o => o.strike === strike && o.type === 'PE') || {};
 
-            const tr = document.createElement('tr');
-            if (isAtm) tr.className = 'atm-row';
+            const callLtp = call.ltp || 0;
+            const putLtp = put.ltp || 0;
+            const callIv = call.iv || 15.0;
+            const putIv = put.iv || 15.0;
+            const callDelta = call.delta != null ? call.delta : 0.0;
+            const putDelta = put.delta != null ? put.delta : 0.0;
+            const callTheta = call.theta != null ? call.theta : 0.0;
+            const putTheta = put.theta != null ? put.theta : 0.0;
 
-            if (currentChainView === 'LTP') {
-                const callLtp = call.ltp || 0;
-                const putLtp = put.ltp || 0;
-                tr.innerHTML = `
-                    <td style="color:#868993;">${(call.oi || 0).toLocaleString()}</td>
-                    <td style="color:#00e676;">${(call.delta || 0).toFixed(2)}</td>
-                    <td>
-                        <span style="font-weight:700; color:#fff;">₹${callLtp.toFixed(2)}</span>
-                        <button class="sb-quick-btn sb-quick-buy" onclick="StrategyBuilder.addLeg('BUY', ${strike}, 'CE', ${callLtp}, ${call.iv || 15})">+B</button>
-                        <button class="sb-quick-btn sb-quick-sell" onclick="StrategyBuilder.addLeg('SELL', ${strike}, 'CE', ${callLtp}, ${call.iv || 15})">+S</button>
-                    </td>
-                    <td class="sb-strike-col">${strike}</td>
-                    <td>
-                        <span style="font-weight:700; color:#fff;">₹${putLtp.toFixed(2)}</span>
-                        <button class="sb-quick-btn sb-quick-buy" onclick="StrategyBuilder.addLeg('BUY', ${strike}, 'PE', ${putLtp}, ${put.iv || 15})">+B</button>
-                        <button class="sb-quick-btn sb-quick-sell" onclick="StrategyBuilder.addLeg('SELL', ${strike}, 'PE', ${putLtp}, ${put.iv || 15})">+S</button>
-                    </td>
-                    <td style="color:#ff3366;">${(put.delta || 0).toFixed(2)}</td>
-                    <td style="color:#868993;">${(put.oi || 0).toLocaleString()}</td>
-                `;
-            } else {
-                tr.innerHTML = `
-                    <td style="color:#00e676;">${(call.delta || 0).toFixed(2)}</td>
-                    <td class="sb-strike-col">${strike}</td>
-                    <td style="color:#ffd54f;">${(call.iv || 0).toFixed(1)}%</td>
-                    <td style="color:#ff3366;">${(put.delta || 0).toFixed(2)}</td>
-                    <td style="color:#868993;">${(call.theta || 0).toFixed(2)}</td>
-                    <td style="color:#868993;">${(call.vega || 0).toFixed(2)}</td>
-                    <td style="color:#c084fc;">${(call.gamma || 0).toFixed(4)}</td>
-                `;
+            const tr = document.createElement('tr');
+            if (isAtm) {
+                tr.id = 'sb-row-atm';
+                tr.className = 'atm-row';
             }
+
+            tr.innerHTML = `
+                <!-- Call Greeks & Pricing -->
+                <td style="color:#00e676; font-weight:700;">${callDelta.toFixed(2)}</td>
+                <td style="color:#8b949e;">${callTheta.toFixed(1)}</td>
+                <td style="color:#ffd54f;">${callIv.toFixed(1)}%</td>
+                <td>
+                    <span style="font-weight:700; color:#ffffff; font-family:var(--font-mono); margin-right:4px;">₹${callLtp.toFixed(1)}</span>
+                    <button class="sb-quick-btn sb-quick-buy" onclick="StrategyBuilder.addLeg('BUY', ${strike}, 'CE', ${callLtp}, ${callIv})">+B</button>
+                    <button class="sb-quick-btn sb-quick-sell" onclick="StrategyBuilder.addLeg('SELL', ${strike}, 'CE', ${callLtp}, ${callIv})">+S</button>
+                </td>
+
+                <!-- Central Strike Column -->
+                <td class="sb-strike-col">
+                    <span style="font-weight:800; font-family:var(--font-mono);">${strike}</span>
+                    ${isAtm ? '<span class="sb-atm-badge">ATM</span>' : ''}
+                </td>
+
+                <!-- Put Pricing & Greeks -->
+                <td>
+                    <span style="font-weight:700; color:#ffffff; font-family:var(--font-mono); margin-right:4px;">₹${putLtp.toFixed(1)}</span>
+                    <button class="sb-quick-btn sb-quick-buy" onclick="StrategyBuilder.addLeg('BUY', ${strike}, 'PE', ${putLtp}, ${putIv})">+B</button>
+                    <button class="sb-quick-btn sb-quick-sell" onclick="StrategyBuilder.addLeg('SELL', ${strike}, 'PE', ${putLtp}, ${putIv})">+S</button>
+                </td>
+                <td style="color:#ffd54f;">${putIv.toFixed(1)}%</td>
+                <td style="color:#8b949e;">${putTheta.toFixed(1)}</td>
+                <td style="color:#ff3366; font-weight:700;">${putDelta.toFixed(2)}</td>
+            `;
+
             tbody.appendChild(tr);
         });
     }
 
+    /**
+     * Add Leg to Builder Basket
+     */
     function addLeg(action, strike, optType, price, iv) {
         const expirySelect = document.getElementById('sb-expiry-select');
         const expiry = expirySelect ? expirySelect.value : 'LIVE';
@@ -278,17 +414,41 @@ window.StrategyBuilder = (function () {
     function clearBasket() {
         activeLegs = [];
         lastStrategyName = "Custom Strategy";
+        lastStrategySource = "MANUAL";
+        const nameEl = document.getElementById('sb-summary-strategy-name');
+        if (nameEl) nameEl.innerText = lastStrategyName;
+        const tagEl = document.getElementById('sb-summary-type-badge');
+        if (tagEl) {
+            tagEl.innerText = "BSM MODEL";
+            tagEl.className = "sb-badge-tag sb-tag-custom";
+        }
+        if (!currentSelectedPosId) {
+            stopTrackerPolling();
+            hideTrackerPanel();
+        }
         renderBasket();
         triggerAnalyze();
     }
 
+    function newCustomStrategy() {
+        currentSelectedPosId = null;
+        document.querySelectorAll('.sb-strat-item').forEach(el => el.classList.remove('active'));
+        stopTrackerPolling();
+        hideTrackerPanel();
+        clearBasket();
+        resetSimulation();
+    }
+
+    /**
+     * Render Active Legs Basket
+     */
     function renderBasket() {
         const tbody = document.getElementById('sb-basket-body');
         if (!tbody) return;
         tbody.innerHTML = '';
 
         if (activeLegs.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#868993; padding: 24px 0;">No active legs. Click preset on left or +B / +S from option chain below.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" class="sb-empty-cell">No active legs. Click an active strategy on the left or add legs (+B / +S) from the chain below.</td></tr>';
             return;
         }
 
@@ -302,107 +462,38 @@ window.StrategyBuilder = (function () {
                     </div>
                 </td>
                 <td>
-                    <div style="display:inline-flex; align-items:center; gap:6px;">
-                        <button style="background:#131722; border:1px solid #2a2e39; color:#fff; width:22px; height:22px; border-radius:3px; cursor:pointer;" onclick="StrategyBuilder.updateLegLots(${index}, -1)">-</button>
+                    <div style="display:inline-flex; align-items:center; gap:5px;">
+                        <button style="background:#0f1219; border:1px solid #202433; color:#fff; width:20px; height:20px; border-radius:3px; cursor:pointer;" onclick="StrategyBuilder.updateLegLots(${index}, -1)">-</button>
                         <span style="font-family:var(--font-mono); font-weight:700;">${leg.lots}</span>
-                        <button style="background:#131722; border:1px solid #2a2e39; color:#fff; width:22px; height:22px; border-radius:3px; cursor:pointer;" onclick="StrategyBuilder.updateLegLots(${index}, 1)">+</button>
+                        <button style="background:#0f1219; border:1px solid #202433; color:#fff; width:20px; height:20px; border-radius:3px; cursor:pointer;" onclick="StrategyBuilder.updateLegLots(${index}, 1)">+</button>
                     </div>
                 </td>
-                <td style="color:#868993;">${leg.expiry}</td>
-                <td style="font-weight:800; color:#fff;">${leg.strike}</td>
+                <td style="color:#8b949e;">${leg.expiry}</td>
+                <td style="font-weight:800; color:#fff; font-family:var(--font-mono);">${leg.strike}</td>
                 <td style="font-weight:700; color:${leg.opt_type === 'CE' ? '#00e676' : '#ff3366'}">${leg.opt_type}</td>
                 <td style="font-family:var(--font-mono);">₹${leg.price.toFixed(2)}</td>
                 <td style="color:#ffd54f;">${leg.iv.toFixed(1)}%</td>
                 <td>
-                    <button style="background:transparent; border:none; color:#ff3366; cursor:pointer; font-weight:bold; font-size:14px;" onclick="StrategyBuilder.removeLeg(${index})">✕</button>
+                    <button class="sb-leg-del-btn" onclick="StrategyBuilder.removeLeg(${index})" title="Remove Leg">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
                 </td>
             `;
             tbody.appendChild(tr);
         });
     }
 
-    function buildStrategy(name) {
-        if (!strikesList.length) return;
-        activeLegs = [];
-        lastStrategyName = name;
-
-        const atmStrike = strikesList.reduce((prev, curr) => Math.abs(curr - currentSpot) < Math.abs(prev - currentSpot) ? curr : prev);
-        const atmIndex = strikesList.indexOf(atmStrike);
-        const step = strikesList.length > 1 ? (strikesList[1] - strikesList[0]) : 50;
-
-        function getOption(strike, type) {
-            return optionChain.find(o => o.strike === strike && o.type === type) || { ltp: 100, iv: 15 };
-        }
-
-        if (name === 'Bull Call Spread') {
-            const buyStrike = atmStrike;
-            const sellStrike = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            addLeg('BUY', buyStrike, 'CE', getOption(buyStrike, 'CE').ltp, getOption(buyStrike, 'CE').iv);
-            addLeg('SELL', sellStrike, 'CE', getOption(sellStrike, 'CE').ltp, getOption(sellStrike, 'CE').iv);
-        } else if (name === 'Bull Put Spread') {
-            const sellStrike = atmStrike;
-            const buyStrike = strikesList[Math.max(0, atmIndex - 2)];
-            addLeg('SELL', sellStrike, 'PE', getOption(sellStrike, 'PE').ltp, getOption(sellStrike, 'PE').iv);
-            addLeg('BUY', buyStrike, 'PE', getOption(buyStrike, 'PE').ltp, getOption(buyStrike, 'PE').iv);
-        } else if (name === 'Bear Put Spread') {
-            const buyStrike = atmStrike;
-            const sellStrike = strikesList[Math.max(0, atmIndex - 2)];
-            addLeg('BUY', buyStrike, 'PE', getOption(buyStrike, 'PE').ltp, getOption(buyStrike, 'PE').iv);
-            addLeg('SELL', sellStrike, 'PE', getOption(sellStrike, 'PE').ltp, getOption(sellStrike, 'PE').iv);
-        } else if (name === 'Bear Call Spread') {
-            const sellStrike = atmStrike;
-            const buyStrike = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            addLeg('SELL', sellStrike, 'CE', getOption(sellStrike, 'CE').ltp, getOption(sellStrike, 'CE').iv);
-            addLeg('BUY', buyStrike, 'CE', getOption(buyStrike, 'CE').ltp, getOption(buyStrike, 'CE').iv);
-        } else if (name === 'Short Straddle') {
-            addLeg('SELL', atmStrike, 'CE', getOption(atmStrike, 'CE').ltp, getOption(atmStrike, 'CE').iv);
-            addLeg('SELL', atmStrike, 'PE', getOption(atmStrike, 'PE').ltp, getOption(atmStrike, 'PE').iv);
-        } else if (name === 'Short Strangle') {
-            const callStrike = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            const putStrike = strikesList[Math.max(0, atmIndex - 2)];
-            addLeg('SELL', callStrike, 'CE', getOption(callStrike, 'CE').ltp, getOption(callStrike, 'CE').iv);
-            addLeg('SELL', putStrike, 'PE', getOption(putStrike, 'PE').ltp, getOption(putStrike, 'PE').iv);
-        } else if (name === 'Iron Condor') {
-            const sellCall = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            const buyCall = strikesList[Math.min(strikesList.length - 1, atmIndex + 4)];
-            const sellPut = strikesList[Math.max(0, atmIndex - 2)];
-            const buyPut = strikesList[Math.max(0, atmIndex - 4)];
-            addLeg('SELL', sellCall, 'CE', getOption(sellCall, 'CE').ltp, getOption(sellCall, 'CE').iv);
-            addLeg('BUY', buyCall, 'CE', getOption(buyCall, 'CE').ltp, getOption(buyCall, 'CE').iv);
-            addLeg('SELL', sellPut, 'PE', getOption(sellPut, 'PE').ltp, getOption(sellPut, 'PE').iv);
-            addLeg('BUY', buyPut, 'PE', getOption(buyPut, 'PE').ltp, getOption(buyPut, 'PE').iv);
-        } else if (name === 'Iron Butterfly') {
-            const wingBuyCall = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            const wingBuyPut = strikesList[Math.max(0, atmIndex - 2)];
-            addLeg('SELL', atmStrike, 'CE', getOption(atmStrike, 'CE').ltp, getOption(atmStrike, 'CE').iv);
-            addLeg('SELL', atmStrike, 'PE', getOption(atmStrike, 'PE').ltp, getOption(atmStrike, 'PE').iv);
-            addLeg('BUY', wingBuyCall, 'CE', getOption(wingBuyCall, 'CE').ltp, getOption(wingBuyCall, 'CE').iv);
-            addLeg('BUY', wingBuyPut, 'PE', getOption(wingBuyPut, 'PE').ltp, getOption(wingBuyPut, 'PE').iv);
-        } else if (name === 'Call Ratio Backspread') {
-            const sellStrike = atmStrike;
-            const buyStrike = strikesList[Math.min(strikesList.length - 1, atmIndex + 2)];
-            addLeg('SELL', sellStrike, 'CE', getOption(sellStrike, 'CE').ltp, getOption(sellStrike, 'CE').iv);
-            addLeg('BUY', buyStrike, 'CE', getOption(buyStrike, 'CE').ltp, getOption(buyStrike, 'CE').iv);
-            activeLegs[1].lots = 2;
-        } else if (name === 'Put Ratio Backspread') {
-            const sellStrike = atmStrike;
-            const buyStrike = strikesList[Math.max(0, atmIndex - 2)];
-            addLeg('SELL', sellStrike, 'PE', getOption(sellStrike, 'PE').ltp, getOption(sellStrike, 'PE').iv);
-            addLeg('BUY', buyStrike, 'PE', getOption(buyStrike, 'PE').ltp, getOption(buyStrike, 'PE').iv);
-            activeLegs[1].lots = 2;
-        }
-
-        const nameEl = document.getElementById('sb-summary-strategy-name');
-        if (nameEl) nameEl.innerText = name;
-        renderBasket();
-        triggerAnalyze();
-    }
-
+    /**
+     * Debounced Analysis Trigger
+     */
     function triggerAnalyze() {
         clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(analyzeStrategy, 150);
+        debounceTimer = setTimeout(analyzeStrategy, 120);
     }
 
+    /**
+     * Analyze Strategy Payoff & Greeks via Server API
+     */
     async function analyzeStrategy() {
         const slideSpot = document.getElementById('sb-slide-spot');
         const slideDate = document.getElementById('sb-slide-date');
@@ -422,6 +513,11 @@ window.StrategyBuilder = (function () {
                 Plotly.react(chartDiv, [], chartLayout);
             }
             updateSummary({ max_profit: 0, max_loss: 0, breakevens: [], pop: 0, net_premium: 0 }, { delta: 0, gamma: 0, theta: 0, vega: 0 });
+            const projEl = document.getElementById('sb-projected-profit');
+            if (projEl) {
+                projEl.innerText = "₹0";
+                projEl.style.color = "#00e676";
+            }
             return;
         }
 
@@ -438,11 +534,12 @@ window.StrategyBuilder = (function () {
             const data = await res.json();
             if (data.ok) {
                 updateSummary(data.summary, data.greeks);
-                renderChart(data.chart_data);
+                const cData = data.chart_data || data.chart;
+                renderChart(cData);
                 const projEl = document.getElementById('sb-projected-profit');
-                if (projEl) {
+                if (projEl && data.projected_pnl !== undefined) {
                     const sign = data.projected_pnl >= 0 ? '+' : '';
-                    projEl.innerText = `${sign}₹${data.projected_pnl.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+                    projEl.innerText = `${sign}₹${Math.round(data.projected_pnl).toLocaleString('en-IN')}`;
                     projEl.style.color = data.projected_pnl >= 0 ? '#00e676' : '#ff3366';
                 }
             }
@@ -451,6 +548,9 @@ window.StrategyBuilder = (function () {
         }
     }
 
+    /**
+     * Update Metric Strip and Greeks Strip
+     */
     function updateSummary(summary, greeks) {
         const maxP = document.getElementById('sb-stat-max-profit');
         const maxL = document.getElementById('sb-stat-max-loss');
@@ -459,11 +559,11 @@ window.StrategyBuilder = (function () {
         const beEl = document.getElementById('sb-stat-breakevens');
 
         if (maxP) {
-            maxP.innerText = summary.max_profit > 1e6 ? 'Unlimited' : `₹${Math.round(summary.max_profit).toLocaleString('en-IN')}`;
+            maxP.innerText = summary.max_profit > 1e7 ? 'Unlimited' : `₹${Math.round(summary.max_profit).toLocaleString('en-IN')}`;
             maxP.style.color = '#00e676';
         }
         if (maxL) {
-            maxL.innerText = summary.max_loss < -1e6 ? 'Unlimited' : `₹${Math.round(Math.abs(summary.max_loss)).toLocaleString('en-IN')}`;
+            maxL.innerText = summary.max_loss < -1e7 ? 'Unlimited' : `₹${Math.round(Math.abs(summary.max_loss)).toLocaleString('en-IN')}`;
             maxL.style.color = '#ff3366';
         }
         if (popEl) popEl.innerText = `${(summary.pop || 0).toFixed(1)}%`;
@@ -472,7 +572,9 @@ window.StrategyBuilder = (function () {
             premEl.innerText = `${sign}₹${Math.round(Math.abs(summary.net_premium)).toLocaleString('en-IN')}`;
         }
         if (beEl) {
-            beEl.innerText = (summary.breakevens && summary.breakevens.length) ? summary.breakevens.map(b => b.toFixed(0)).join(', ') : '-';
+            beEl.innerText = (summary.breakevens && summary.breakevens.length)
+                ? summary.breakevens.map(b => `₹${Math.round(b).toLocaleString('en-IN')}`).join(', ')
+                : '-';
         }
 
         const dEl = document.getElementById('sb-greek-delta');
@@ -486,79 +588,188 @@ window.StrategyBuilder = (function () {
         if (vEl) vEl.innerText = (greeks.vega || 0).toFixed(2);
     }
 
+    /**
+     * Render Hero Payoff Chart with Green/Red Shaded Zones and Pin Lines
+     */
     function renderChart(cData) {
         const chartDiv = document.getElementById('sb-payoff-chart');
-        if (!chartDiv || !window.Plotly) return;
+        if (!chartDiv || !window.Plotly || !cData || !cData.spots) return;
 
+        // Dual Curves
         const traceExpiry = {
             x: cData.spots,
             y: cData.pnl_expiry,
             mode: 'lines',
-            name: 'At Expiry P&L',
-            line: { color: '#64748b', width: 2, dash: 'dot' }
+            name: 'At Expiry P&L (₹)',
+            line: { color: '#f59e0b', width: 2, dash: 'dot' }
         };
 
         const traceTarget = {
             x: cData.spots,
             y: cData.pnl_target,
             mode: 'lines',
-            name: 'Target Date P&L',
-            line: { color: '#00e5ff', width: 2.5 }
+            name: 'Target Date P&L (₹)',
+            line: { color: '#00e5ff', width: 2.8 }
         };
 
-        const atmIv = 0.14;
+        // Determine P&L Bounds for Shapes
+        const allY = [...(cData.pnl_expiry || []), ...(cData.pnl_target || [])];
+        const maxY = allY.length ? Math.max(...allY, 1000) : 10000;
+        const minY = allY.length ? Math.min(...allY, -1000) : -10000;
+
+        // 1 Standard Deviation Range
+        const atmIv = 0.135;
+        const sdDays = 7;
         const tAnnual = sdDays / 365.0;
         const sd1 = currentSpot * atmIv * Math.sqrt(tAnnual);
 
         const shapes = [
-            { type: 'line', x0: currentSpot, x1: currentSpot, y0: 0, y1: 1, yref: 'paper', line: { color: 'rgba(255, 255, 255, 0.4)', width: 1.5, dash: 'dash' } },
-            { type: 'line', x0: currentSpot - sd1, x1: currentSpot - sd1, y0: 0, y1: 1, yref: 'paper', line: { color: 'rgba(0, 230, 118, 0.5)', width: 1, dash: 'dash' } },
-            { type: 'line', x0: currentSpot + sd1, x1: currentSpot + sd1, y0: 0, y1: 1, yref: 'paper', line: { color: 'rgba(0, 230, 118, 0.5)', width: 1, dash: 'dash' } }
+            // Shaded Profit Zone
+            {
+                type: 'rect',
+                xref: 'paper',
+                yref: 'y',
+                x0: 0,
+                x1: 1,
+                y0: 0,
+                y1: maxY * 1.1,
+                fillcolor: 'rgba(0, 230, 118, 0.05)',
+                line: { width: 0 }
+            },
+            // Shaded Loss Zone
+            {
+                type: 'rect',
+                xref: 'paper',
+                yref: 'y',
+                x0: 0,
+                x1: 1,
+                y0: minY * 1.1,
+                y1: 0,
+                fillcolor: 'rgba(255, 51, 102, 0.05)',
+                line: { width: 0 }
+            },
+            // Zero Line
+            {
+                type: 'line',
+                xref: 'paper',
+                yref: 'y',
+                x0: 0,
+                x1: 1,
+                y0: 0,
+                y1: 0,
+                line: { color: 'rgba(255, 255, 255, 0.25)', width: 1.5 }
+            },
+            // Current Spot Pin
+            {
+                type: 'line',
+                x0: currentSpot,
+                x1: currentSpot,
+                y0: 0,
+                y1: 1,
+                yref: 'paper',
+                line: { color: '#00e5ff', width: 1.5, dash: 'dash' }
+            },
+            // -1 SD Line
+            {
+                type: 'line',
+                x0: currentSpot - sd1,
+                x1: currentSpot - sd1,
+                y0: 0,
+                y1: 1,
+                yref: 'paper',
+                line: { color: 'rgba(255, 255, 255, 0.15)', width: 1, dash: 'dot' }
+            },
+            // +1 SD Line
+            {
+                type: 'line',
+                x0: currentSpot + sd1,
+                x1: currentSpot + sd1,
+                y0: 0,
+                y1: 1,
+                yref: 'paper',
+                line: { color: 'rgba(255, 255, 255, 0.15)', width: 1, dash: 'dot' }
+            }
         ];
 
         const annotations = [
-            { x: currentSpot, y: 0.05, yanchor: 'bottom', yref: 'paper', text: `Spot ${currentSpot.toFixed(0)}`, showarrow: false, font: { size: 10, color: '#ffffff' } },
-            { x: currentSpot - sd1, y: 1.0, yanchor: 'bottom', yref: 'paper', text: '-1σ', showarrow: false, font: { size: 10, color: '#00e676' } },
-            { x: currentSpot + sd1, y: 1.0, yanchor: 'bottom', yref: 'paper', text: '+1σ', showarrow: false, font: { size: 10, color: '#00e676' } }
+            {
+                x: currentSpot,
+                y: 1.0,
+                yanchor: 'bottom',
+                yref: 'paper',
+                text: `Spot ₹${Math.round(currentSpot).toLocaleString('en-IN')}`,
+                showarrow: false,
+                font: { size: 10, color: '#00e5ff', family: 'JetBrains Mono, monospace' },
+                bgcolor: 'rgba(0, 229, 255, 0.15)',
+                bordercolor: 'rgba(0, 229, 255, 0.4)',
+                borderwidth: 1,
+                borderpad: 3
+            },
+            {
+                x: currentSpot - sd1,
+                y: 0.05,
+                yanchor: 'bottom',
+                yref: 'paper',
+                text: '-1σ',
+                showarrow: false,
+                font: { size: 9, color: '#8b949e' }
+            },
+            {
+                x: currentSpot + sd1,
+                y: 0.05,
+                yanchor: 'bottom',
+                yref: 'paper',
+                text: '+1σ',
+                showarrow: false,
+                font: { size: 9, color: '#8b949e' }
+            }
         ];
+
+        // Add Breakeven Pins
+        if (cData.breakevens && cData.breakevens.length) {
+            cData.breakevens.forEach(be => {
+                shapes.push({
+                    type: 'line',
+                    x0: be,
+                    x1: be,
+                    y0: 0,
+                    y1: 1,
+                    yref: 'paper',
+                    line: { color: '#ffd54f', width: 1.2, dash: 'dashdot' }
+                });
+                annotations.push({
+                    x: be,
+                    y: 0.12,
+                    yanchor: 'bottom',
+                    yref: 'paper',
+                    text: `BE ₹${Math.round(be)}`,
+                    showarrow: false,
+                    font: { size: 9, color: '#ffd54f', family: 'JetBrains Mono, monospace' },
+                    bgcolor: 'rgba(255, 213, 79, 0.12)',
+                    bordercolor: 'rgba(255, 213, 79, 0.3)',
+                    borderwidth: 1,
+                    borderpad: 2
+                });
+            });
+        }
 
         const layout = { ...chartLayout, shapes: shapes, annotations: annotations };
         Plotly.react(chartDiv, [traceExpiry, traceTarget], layout);
     }
 
-    async function deployStrategy() {
-        if (!activeLegs.length) {
-            alert("No legs to deploy!");
-            return;
-        }
-        try {
-            const res = await fetch('/api/portfolio/deploy', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    name: lastStrategyName,
-                    legs: activeLegs
-                })
-            });
-            const data = await res.json();
-            if (data.ok) {
-                alert(`Strategy '${lastStrategyName}' deployed successfully as paper trade!`);
-                switchSubTab('sb-subtab-portfolio');
-                fetchPortfolio();
-            } else {
-                alert(`Deploy failed: ${data.error}`);
-            }
-        } catch (e) {
-            alert(`Deploy error: ${e}`);
-        }
-    }
-
+    /**
+     * Fetch Active Paper Portfolio
+     */
     async function fetchPortfolio() {
         try {
             const res = await fetch('/api/portfolio/status');
             const data = await res.json();
             if (data.ok) {
                 const active = (data.portfolio && data.portfolio.active) ? data.portfolio.active : (data.active || []);
+                activePositionsDict = {};
+                active.forEach(p => {
+                    activePositionsDict[p.id] = p;
+                });
                 renderPortfolio(active);
             }
         } catch (e) {
@@ -566,6 +777,9 @@ window.StrategyBuilder = (function () {
         }
     }
 
+    /**
+     * Render Active Strategies List (Left Column, No Emojis)
+     */
     function renderPortfolio(active) {
         const container = document.getElementById('sb-active-positions-container');
         const badge = document.getElementById('sb-pos-badge');
@@ -577,7 +791,7 @@ window.StrategyBuilder = (function () {
         container.innerHTML = '';
 
         if (active.length === 0) {
-            container.innerHTML = '<div style="color:#868993; font-size:12px; text-align:center; padding: 24px 0;">No active paper positions. Build and click Deploy or track from Ignition Scanner.</div>';
+            container.innerHTML = '<div class="sb-empty-state">No active paper positions.<br><span style="color:#00e5ff;">Deploy a strategy</span> or trigger from Live Radars.</div>';
             return;
         }
 
@@ -587,146 +801,154 @@ window.StrategyBuilder = (function () {
             const colorClass = pnl >= 0 ? '#00e676' : '#ff3366';
             const sign = pnl >= 0 ? '+' : '';
 
-            // Source Badge
-            const src = pos.source || 'MANUAL';
-            let srcColor = '#38bdf8';
-            let srcBg = 'rgba(56,189,248,0.12)';
-            let srcBorder = 'rgba(56,189,248,0.3)';
-            if (src === 'IGNITION_SCANNER') {
-                srcColor = '#ffd54f';
-                srcBg = 'rgba(255,213,79,0.15)';
-                srcBorder = '#ffd54f';
-            } else if (src === 'RADAR') {
-                srcColor = '#a855f7';
-                srcBg = 'rgba(168,85,247,0.15)';
-                srcBorder = '#a855f7';
+            // Source tag styling
+            const src = (pos.source || 'MANUAL').replace('_', ' ');
+
+            // Legs summary pills
+            let legsSummaryHtml = '';
+            if (pos.legs && pos.legs.length > 0) {
+                legsSummaryHtml = pos.legs.map(l => {
+                    const lColor = (l.opt_type || l.type) === 'CE' ? '#00e676' : '#ff3366';
+                    return `<span class="sb-strat-leg-pill">${l.action} ${l.lots}× <b style="color:${lColor}">${l.strike} ${l.opt_type || l.type}</b></span>`;
+                }).join(' ');
             }
 
-            // SL and Targets
-            let slBadgeHtml = '';
-            if (pos.sl_premium != null) {
-                const isHit = !!pos.sl_hit;
-                slBadgeHtml += `
-                    <span style="font-size:10px; font-family:'JetBrains Mono',monospace; padding:2px 6px; border-radius:4px; ${isHit ? 'background:#ff3366; color:#fff; font-weight:900;' : 'background:rgba(255,51,102,0.12); color:#ff5252; border:1px solid rgba(255,51,102,0.3);'}">
-                        ${isHit ? '⚠️ SL HIT: ₹' + pos.sl_premium.toFixed(1) : 'SL: ₹' + pos.sl_premium.toFixed(1)}
-                    </span>
-                `;
-            }
-            if (pos.target_premiums && pos.target_premiums.length > 0) {
-                const t1 = pos.target_premiums[0];
-                const t1Hit = !!pos.target_1_hit;
-                slBadgeHtml += `
-                    <span style="font-size:10px; font-family:'JetBrains Mono',monospace; padding:2px 6px; border-radius:4px; ${t1Hit ? 'background:#00e676; color:#0b0f19; font-weight:900;' : 'background:rgba(0,230,118,0.12); color:#00e676; border:1px solid rgba(0,230,118,0.3);'}">
-                        ${t1Hit ? '✅ T1: ₹' + t1.toFixed(1) : 'T1: ₹' + t1.toFixed(1)}
-                    </span>
-                `;
-                if (pos.target_premiums.length > 1) {
-                    const t2 = pos.target_premiums[1];
-                    const t2Hit = !!pos.target_2_hit;
-                    slBadgeHtml += `
-                        <span style="font-size:10px; font-family:'JetBrains Mono',monospace; padding:2px 6px; border-radius:4px; ${t2Hit ? 'background:#00f0ff; color:#0b0f19; font-weight:900;' : 'background:rgba(0,240,255,0.12); color:#00f0ff; border:1px solid rgba(0,240,255,0.3);'}">
-                            ${t2Hit ? '🎯 T2: ₹' + t2.toFixed(1) : 'T2: ₹' + t2.toFixed(1)}
-                        </span>
-                    `;
-                }
-            }
-
-            // Greeks Waterfall Strip
+            // Net Greeks
             const lg = pos.live_greeks || {};
-            const eg = pos.greeks_at_entry || {};
             let greeksHtml = '';
-            if (lg && (lg.delta !== undefined || lg.gamma !== undefined)) {
-                let deltaChangeStr = '';
-                if (pos.delta_change_pct !== undefined && pos.delta_change_pct !== 0) {
-                    const dSign = pos.delta_change_pct >= 0 ? '+' : '';
-                    deltaChangeStr = ` (${dSign}${pos.delta_change_pct}%)`;
-                }
-
+            if (lg && (lg.delta !== undefined || lg.theta !== undefined)) {
                 greeksHtml = `
-                    <div style="background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.06); border-radius:6px; padding:6px 10px; margin-top:8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:10px; font-family:'JetBrains Mono',monospace;">
-                        <span title="Net Delta (Live vs Entry)">
-                            Δ <b style="color:#ffffff;">${lg.delta ?? '--'}</b>
-                            ${eg.delta !== undefined ? `<span style="color:#64748b; font-size:9px;"> (entry ${eg.delta}${deltaChangeStr})</span>` : ''}
-                        </span>
-                        <span title="Net Gamma">Γ <b style="color:#00f0ff;">${lg.gamma ?? '--'}</b></span>
-                        <span title="Net Theta / day">θ <b style="color:#ff7043;">${lg.theta ?? '--'}</b></span>
-                        <span title="Net Vega">V <b style="color:#a855f7;">${lg.vega ?? '--'}</b></span>
+                    <div class="sb-strat-greeks">
+                        <span>Δ <b>${lg.delta ?? '--'}</b></span>
+                        <span>θ <b>${lg.theta ?? '--'}</b></span>
+                        <span>Γ <b>${lg.gamma ?? '--'}</b></span>
                     </div>
                 `;
             }
 
-            // Legs breakdown
-            let legsHtml = '';
-            if (pos.legs && pos.legs.length > 0) {
-                legsHtml = pos.legs.map(l => {
-                    const legPnl = l.live_pnl || 0;
-                    const legColor = legPnl >= 0 ? '#00e676' : '#ff3366';
-                    return `
-                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#94a3b8; font-family:'JetBrains Mono',monospace; padding:2px 0;">
-                            <span>${l.action} ${l.lots}× ${l.strike} ${l.type} @ ₹${l.price.toFixed(1)} &rarr; ₹${(l.live_price || l.price).toFixed(1)}</span>
-                            <span style="color:${legColor}; font-weight:700;">${legPnl >= 0 ? '+' : ''}₹${legPnl.toFixed(1)}</span>
-                        </div>
-                    `;
-                }).join('');
-            }
+            const item = document.createElement('div');
+            item.className = 'sb-strat-item' + (currentSelectedPosId === pos.id ? ' active' : '');
+            item.id = `sb-pos-item-${pos.id}`;
+            item.onclick = () => StrategyBuilder.loadStrategyIntoBuilder(pos.id);
 
-            const div = document.createElement('div');
-            div.className = 'sb-pos-card';
-            div.style.cssText = `
-                background: #141824;
-                border: 1px solid ${pos.sl_hit ? '#ff3366' : '#222744'};
-                border-radius: 8px;
-                padding: 12px;
-                margin-bottom: 10px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.25);
-            `;
-
-            div.innerHTML = `
-                <!-- Header -->
-                <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+            item.innerHTML = `
+                <div class="sb-strat-top">
                     <div>
-                        <div style="display:flex; align-items:center; gap:6px;">
-                            <span style="font-weight:700; color:#fff; font-size:13px;">${pos.name}</span>
-                            <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:${srcBg}; color:${srcColor}; border:1px solid ${srcBorder};">
-                                ${src.replace('_', ' ')}
-                            </span>
-                        </div>
-                        <div style="font-size:10px; color:#868993; margin-top:2px;">
-                            Entered: ${(pos.entry_time || '').split(' ')[1] || ''} · Margin: ₹${Math.round(pos.estimated_margin || 0).toLocaleString()}
-                        </div>
+                        <div class="sb-strat-name">${pos.name}</div>
+                        <span class="sb-badge-tag sb-tag-custom">${src}</span>
                     </div>
                     <div style="text-align:right;">
-                        <div style="font-family:var(--font-mono); font-weight:900; font-size:15px; color:${colorClass};">
-                            ${sign}₹${pnl.toFixed(2)} <span style="font-size:11px;">(${sign}${pnlPct}%)</span>
+                        <div class="sb-strat-pnl" style="color:${colorClass};">
+                            ${sign}₹${Math.round(pnl).toLocaleString('en-IN')}
                         </div>
-                        <div style="font-size:9px; color:#868993;">Live P&L</div>
+                        <div class="sb-strat-pnl-pct" style="color:${colorClass};">
+                            ${sign}${pnlPct}%
+                        </div>
                     </div>
                 </div>
 
-                <!-- SL & Targets -->
-                ${slBadgeHtml ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">${slBadgeHtml}</div>` : ''}
+                <div class="sb-strat-legs">
+                    ${legsSummaryHtml}
+                </div>
 
-                <!-- Legs List -->
-                ${legsHtml ? `<div style="margin-top:8px; border-top:1px dashed #222744; padding-top:6px;">${legsHtml}</div>` : ''}
-
-                <!-- Greeks Waterfall -->
                 ${greeksHtml}
 
-                <!-- Footer Actions -->
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.05);">
-                    <div style="font-size:10px; color:#868993;">
-                        ${pos.live_pop ? `POP: <b style="color:#00e676;">${pos.live_pop.toFixed(1)}%</b>` : ''}
-                    </div>
-                    <button style="background:rgba(255,51,102,0.15); border:1px solid #ff3366; color:#ff3366; padding:5px 12px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;" onclick="StrategyBuilder.exitPosition('${pos.id}')">
-                        Exit Position
+                <div class="sb-strat-footer">
+                    <span class="sb-strat-time">Entered: ${(pos.entry_time || '').split(' ')[1] || (pos.entry_time || '')}</span>
+                    <button class="sb-btn-exit" onclick="StrategyBuilder.exitPosition('${pos.id}', event)">
+                        Exit
                     </button>
                 </div>
             `;
-            container.appendChild(div);
+
+            container.appendChild(item);
         });
     }
 
-    async function exitPosition(id) {
+    /**
+     * Load an active strategy's legs into the builder on click
+     */
+    function loadStrategyIntoBuilder(posId) {
+        const pos = activePositionsDict[posId];
+        if (!pos) return;
+
+        currentSelectedPosId = posId;
+
+        // Highlight selected in sidebar
+        document.querySelectorAll('.sb-strat-item').forEach(el => el.classList.remove('active'));
+        const itemEl = document.getElementById(`sb-pos-item-${posId}`);
+        if (itemEl) itemEl.classList.add('active');
+
+        // Update titles
+        lastStrategyName = pos.name;
+        lastStrategySource = pos.source || "ACTIVE PAPER";
+        const nameEl = document.getElementById('sb-summary-strategy-name');
+        if (nameEl) nameEl.innerText = pos.name;
+        const tagEl = document.getElementById('sb-summary-type-badge');
+        if (tagEl) {
+            tagEl.innerText = lastStrategySource;
+            tagEl.className = "sb-badge-tag sb-tag-custom";
+        }
+
+        // Map legs
+        activeLegs = (pos.legs || []).map(l => ({
+            id: l.id || (Date.now() + Math.random().toString(36).substr(2, 4)),
+            action: l.action,
+            lots: l.lots || 1,
+            expiry: l.expiry || 'LIVE',
+            strike: l.strike,
+            opt_type: l.opt_type || l.type || 'CE',
+            price: l.price || 100,
+            iv: l.iv || 15
+        }));
+
+        renderBasket();
+        triggerAnalyze();
+        startTrackerPolling(posId);
+    }
+
+    /**
+     * Deploy Strategy as Paper Trade
+     */
+    async function deployStrategy() {
+        if (!activeLegs.length) {
+            alert("No legs to deploy! Please add legs to basket first.");
+            return;
+        }
+        try {
+            const res = await fetch('/api/portfolio/deploy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: lastStrategyName,
+                    legs: activeLegs,
+                    source: lastStrategySource
+                })
+            });
+            const data = await res.json();
+            if (data.ok) {
+                alert(`Strategy '${lastStrategyName}' deployed successfully as paper trade!`);
+                await fetchPortfolio();
+                if (data.position && data.position.id) {
+                    loadStrategyIntoBuilder(data.position.id);
+                }
+            } else {
+                alert(`Deploy failed: ${data.error}`);
+            }
+        } catch (e) {
+            alert(`Deploy error: ${e}`);
+        }
+    }
+
+    /**
+     * Exit Active Paper Position
+     */
+    async function exitPosition(id, event) {
+        if (event && event.stopPropagation) {
+            event.stopPropagation();
+        }
+        if (!confirm("Are you sure you want to exit this paper position?")) return;
+
         try {
             const res = await fetch('/api/portfolio/exit', {
                 method: 'POST',
@@ -735,7 +957,14 @@ window.StrategyBuilder = (function () {
             });
             const data = await res.json();
             if (data.ok) {
-                alert(`Position exited! Realized P&L: ₹${(data.position.realized_pnl || 0).toFixed(2)}`);
+                const pnl = data.position ? data.position.realized_pnl : 0;
+                alert(`Position exited! Realized P&L: ₹${Math.round(pnl).toLocaleString('en-IN')}`);
+                if (currentSelectedPosId === id) {
+                    currentSelectedPosId = null;
+                    stopTrackerPolling();
+                    hideTrackerPanel();
+                    clearBasket();
+                }
                 fetchPortfolio();
             }
         } catch (e) {
@@ -743,62 +972,227 @@ window.StrategyBuilder = (function () {
         }
     }
 
-    async function fetchWizardRecommendation() {
-        const btn = document.getElementById('sb-btn-fetch-wizard');
-        if (btn) btn.innerText = "Analyzing Live Market...";
+    // ── STRATEGY BUILDER BRIDGE METHODS (for Momentum Trigger & External Radars) ──
+
+    function setStrategyName(name, source) {
+        lastStrategyName = name || "Custom Strategy";
+        lastStrategySource = source || "MANUAL";
+        const nameEl = document.getElementById('sb-summary-strategy-name');
+        if (nameEl) nameEl.innerText = lastStrategyName;
+        const tagEl = document.getElementById('sb-summary-type-badge');
+        if (tagEl) {
+            tagEl.innerText = lastStrategySource;
+            tagEl.className = "sb-badge-tag sb-tag-custom";
+        }
+    }
+
+    function addLegDirect(legObj) {
+        if (!legObj) return;
+        if (!legObj.id) legObj.id = 'leg_' + Date.now() + Math.random().toString(36).substr(2, 4);
+        activeLegs.push(legObj);
+        renderBasket();
+        triggerAnalyze();
+    }
+
+    async function deployStrategyDirect(name, legs, meta) {
         try {
-            const res = await fetch('/api/wizard', {
+            const payload = {
+                name: name || lastStrategyName,
+                legs: legs || activeLegs,
+                source: (meta && meta.source) || lastStrategySource || 'MOMENTUM_TRIGGER',
+                sl_premium: meta && meta.sl_premium,
+                target_premiums: meta && meta.target_premiums,
+                trigger_context: meta && meta.trigger_context
+            };
+            const res = await fetch('/api/portfolio/deploy', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ view: 'NEUTRAL', risk: 'MODERATE', capital: 150000 })
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (data.ok && data.position) {
+                await fetchPortfolio();
+                loadStrategyIntoBuilder(data.position.id);
+                return data.position;
+            }
+        } catch (e) {
+            console.error("StrategyBuilder deployStrategyDirect error:", e);
+        }
+        return null;
+    }
+
+    // ── LIVE TRADE TRACKER CONTROLLER & POLLER ──
+
+    function startTrackerPolling(posId) {
+        stopTrackerPolling();
+        pollTracker(posId);
+        trackerPollTimer = setInterval(() => {
+            if (currentSelectedPosId === posId && currentMainMode === 'studio') {
+                pollTracker(posId);
+            } else {
+                stopTrackerPolling();
+            }
+        }, 5000);
+    }
+
+    function stopTrackerPolling() {
+        if (trackerPollTimer) {
+            clearInterval(trackerPollTimer);
+            trackerPollTimer = null;
+        }
+    }
+
+    async function pollTracker(posId) {
+        try {
+            const res = await fetch(`/api/live_tracker/${posId}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.ok && data.tracker) {
+                renderTrackerPanel(data.tracker);
+            }
+        } catch (e) {
+            console.error("Tracker poll error:", e);
+        }
+    }
+
+    function hideTrackerPanel() {
+        const panel = document.getElementById('sb-live-guidance-panel');
+        if (panel) panel.style.display = 'none';
+    }
+
+    function renderTrackerPanel(t) {
+        const panel = document.getElementById('sb-live-guidance-panel');
+        if (!panel) return;
+        panel.style.display = 'block';
+
+        const pnlSign = (t.total_pnl >= 0) ? '+' : '';
+        const pnlColor = (t.total_pnl >= 0) ? '#00e676' : '#ff3366';
+        const spotSign = (t.spot_move >= 0) ? '+' : '';
+
+        const badgeColor = t.badge_color || '#00e5ff';
+        const phaseLabel = (t.phase || 'DEVELOPING').replace('_', ' ');
+
+        let actionsHtml = '';
+        if (t.actions && t.actions.length > 0) {
+            actionsHtml = t.actions.map(act => {
+                let btnClass = 'sb-tracker-btn-be';
+                if (act.action === 'tighten_be') btnClass = 'sb-tracker-btn-be';
+                else if (act.action === 'mark_t1') btnClass = 'sb-tracker-btn-t1';
+                else if (act.action === 'exit') btnClass = 'sb-tracker-btn-exit';
+
+                const targetVal = act.target_sl !== undefined ? act.target_sl : 'null';
+                return `<button class="sb-tracker-action-btn ${btnClass}" onclick="StrategyBuilder.executeTrackerAction('${act.action}', ${targetVal})" title="${act.description || ''}">
+                    ${act.label}
+                </button>`;
+            }).join('');
+        }
+
+        panel.innerHTML = `
+            <div class="sb-tracker-card" style="border: 1.5px solid ${badgeColor}44; box-shadow: 0 4px 20px rgba(0,0,0,0.6), 0 0 15px ${badgeColor}22;">
+                <!-- Header -->
+                <div class="sb-tracker-header">
+                    <div class="sb-tracker-title-row">
+                        <div class="sb-tracker-pulse-dot" style="background:${badgeColor}; box-shadow:0 0 8px ${badgeColor};"></div>
+                        <span class="sb-tracker-strat-name">${t.strategy_name}</span>
+                        <span class="sb-tracker-phase-badge" style="background:${badgeColor}22; color:${badgeColor}; border:1px solid ${badgeColor}66;">
+                            ● ${phaseLabel}
+                        </span>
+                        <span class="sb-tracker-src-tag">${(t.source || 'LIVE').replace('_', ' ')}</span>
+                    </div>
+                    <div class="sb-tracker-pnl-block">
+                        <span class="sb-tracker-pnl-val" style="color:${pnlColor};">${pnlSign}₹${Math.round(t.total_pnl).toLocaleString('en-IN')}</span>
+                        <span class="sb-tracker-pnl-pct" style="color:${pnlColor};">(${pnlSign}${t.pnl_pct.toFixed(1)}%)</span>
+                    </div>
+                </div>
+
+                <!-- 4 Diagnostics Tiles -->
+                <div class="sb-tracker-metrics-grid">
+                    <div class="sb-tracker-tile">
+                        <div class="sb-tracker-tile-lbl">PRIMARY LEG &amp; LTP</div>
+                        <div class="sb-tracker-tile-val text-white">
+                            ${t.primary_leg.action} ${t.primary_leg.strike} ${t.primary_leg.opt_type}
+                        </div>
+                        <div class="sb-tracker-tile-sub">
+                            Entry: <b>₹${t.primary_leg.entry_price.toFixed(1)}</b> → LTP: <b style="color:${t.primary_leg.leg_pnl >= 0 ? '#00e676':'#ff3366'}">₹${t.primary_leg.live_price.toFixed(1)}</b>
+                        </div>
+                    </div>
+
+                    <div class="sb-tracker-tile">
+                        <div class="sb-tracker-tile-lbl">TARGET 1 (₹${t.levels.target_1.toFixed(1)})</div>
+                        <div class="sb-tracker-tile-val ${t.flags.target_1_hit ? 'text-green' : 'text-cyan'}">
+                            ${t.flags.target_1_hit ? 'TARGET HIT ✓' : `${Math.abs(t.levels.dist_t1_pts).toFixed(1)} pts away`}
+                        </div>
+                        <div class="sb-tracker-tile-sub">
+                            Target 2: <b>₹${t.levels.target_2.toFixed(1)}</b>
+                        </div>
+                    </div>
+
+                    <div class="sb-tracker-tile">
+                        <div class="sb-tracker-tile-lbl">STOP LOSS (₹${t.levels.stop_loss.toFixed(1)})</div>
+                        <div class="sb-tracker-tile-val ${t.flags.sl_hit ? 'text-red' : 'text-yellow'}">
+                            ${t.flags.sl_hit ? 'SL BREACHED ⚠️' : `+${t.levels.dist_sl_pts.toFixed(1)} pts cushion`}
+                        </div>
+                        <div class="sb-tracker-tile-sub">
+                            (${t.levels.dist_sl_pct.toFixed(1)}% safe margin)
+                        </div>
+                    </div>
+
+                    <div class="sb-tracker-tile">
+                        <div class="sb-tracker-tile-lbl">GATE &amp; DSP MOMENTUM</div>
+                        <div class="sb-tracker-tile-val" style="color:${t.gate.allowed ? '#00e676' : '#ff3366'}; font-size:11.5px;">
+                            ${t.gate.allowed ? '🟢 GATE OPEN' : '🔴 GATE BLOCKED'}
+                        </div>
+                        <div class="sb-tracker-tile-sub">
+                            Slope: <b style="color:${t.dsp.slope >= 0 ? '#00e676' : '#ff3366'}">${t.dsp.slope > 0 ? '+' : ''}${t.dsp.slope.toFixed(3)}</b> · Spot: <b>${spotSign}${t.spot_move.toFixed(0)} pt</b>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tactical Guidance Banner -->
+                <div class="sb-tracker-guidance-banner" style="background:${badgeColor}12; border:1px solid ${badgeColor}44;">
+                    <div class="sb-tracker-guidance-icon">💡</div>
+                    <div class="sb-tracker-guidance-text">${t.guidance_text}</div>
+                </div>
+
+                <!-- Quick Action Buttons -->
+                <div class="sb-tracker-actions-bar">
+                    ${actionsHtml}
+                </div>
+            </div>
+        `;
+    }
+
+    async function executeTrackerAction(actionType, targetSl) {
+        if (!currentSelectedPosId) return;
+        try {
+            if (actionType === 'exit') {
+                await exitPosition(currentSelectedPosId);
+                return;
+            }
+            const res = await fetch('/api/live_tracker/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    id: currentSelectedPosId,
+                    action: actionType,
+                    target_sl: targetSl
+                })
             });
             const data = await res.json();
             if (data.ok) {
-                fetchWizardHistory();
+                await fetchPortfolio();
+                await pollTracker(currentSelectedPosId);
+            } else {
+                alert(`Action failed: ${data.error}`);
             }
         } catch (e) {
-            console.error("StrategyBuilder fetchWizardRecommendation error:", e);
-        } finally {
-            if (btn) btn.innerText = "⚡ Suggest AI Strategy";
+            console.error("executeTrackerAction error:", e);
         }
     }
 
-    async function fetchWizardHistory() {
-        try {
-            const res = await fetch('/api/wizard/history');
-            const data = await res.json();
-            if (data.ok) {
-                const cont = document.getElementById('sb-ai-presets-container');
-                if (!cont) return;
-                cont.innerHTML = '';
-                if (!data.history || data.history.length === 0) {
-                    cont.innerHTML = '<div style="color:#868993; font-size:11px; text-align:center; padding: 18px 0;">No AI recommendations yet today. Click Suggest button above.</div>';
-                    return;
-                }
-                data.history.slice().reverse().forEach(s => {
-                    const div = document.createElement('div');
-                    div.className = 'sb-ai-card';
-                    div.innerHTML = `
-                        <div style="font-size:10px; color:#868993;">${s.time}</div>
-                        <div style="font-size:12px; font-weight:800; color:#00e5ff;">${s.strategy}</div>
-                        <div style="font-size:11px; color:#d1d4dc; font-style:italic;">"${s.rationale}"</div>
-                    `;
-                    div.onclick = function () {
-                        lastStrategyName = s.strategy;
-                        activeLegs = [];
-                        (s.legs || []).forEach(l => addLeg(l.action, l.strike, l.opt_type, l.entry_price, l.iv));
-                        renderBasket();
-                        triggerAnalyze();
-                        switchSubTab('sb-subtab-ready');
-                    };
-                    cont.appendChild(div);
-                });
-            }
-        } catch (e) {
-            console.error("StrategyBuilder fetchWizardHistory error:", e);
-        }
-    }
-
+    /**
+     * Orderbook / History Modal
+     */
     function openOrderbook() {
         fetch('/api/portfolio/history')
             .then(res => res.json())
@@ -809,7 +1203,7 @@ window.StrategyBuilder = (function () {
                     tbody.innerHTML = '';
                     const history = data.history || [];
                     if (history.length === 0) {
-                        tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding: 20px; color:#868993;">No exited positions recorded.</td></tr>';
+                        tbody.innerHTML = '<tr><td colspan="4" class="sb-empty-cell">No exited positions recorded.</td></tr>';
                     } else {
                         history.slice().reverse().forEach(pos => {
                             const pnl = pos.realized_pnl || 0;
@@ -818,8 +1212,8 @@ window.StrategyBuilder = (function () {
                             tr.innerHTML = `
                                 <td>${pos.exit_time || '-'}</td>
                                 <td style="font-weight:700; color:#fff;">${pos.name}</td>
-                                <td>₹${Math.round(pos.estimated_margin || 0).toLocaleString()}</td>
-                                <td style="font-weight:800; color:${color}; font-family:var(--font-mono);">${pnl >= 0 ? '+' : ''}₹${pnl.toFixed(2)}</td>
+                                <td>₹${Math.round(pos.estimated_margin || 0).toLocaleString('en-IN')}</td>
+                                <td style="font-weight:800; color:${color}; font-family:var(--font-mono);">${pnl >= 0 ? '+' : ''}₹${Math.round(pnl).toLocaleString('en-IN')}</td>
                             `;
                             tbody.appendChild(tr);
                         });
@@ -835,22 +1229,39 @@ window.StrategyBuilder = (function () {
         if (modal) modal.style.display = 'none';
     }
 
+    // Compatibility shim
+    function switchSubTab() {}
+    function buildStrategy() {}
+    function setChainView() {}
+
     return {
         init: init,
         onTabActivated: onTabActivated,
-        switchSubTab: switchSubTab,
-        setChainView: setChainView,
+        switchMainMode: switchMainMode,
+        toggleAtmLock: toggleAtmLock,
+        centerAtm: centerAtm,
+        setSpotShift: setSpotShift,
+        resetSimulation: resetSimulation,
+        newCustomStrategy: newCustomStrategy,
+        loadStrategyIntoBuilder: loadStrategyIntoBuilder,
         addLeg: addLeg,
         removeLeg: removeLeg,
         toggleLegAction: toggleLegAction,
         updateLegLots: updateLegLots,
         clearBasket: clearBasket,
-        buildStrategy: buildStrategy,
         deployStrategy: deployStrategy,
+        deployStrategyDirect: deployStrategyDirect,
         exitPosition: exitPosition,
         fetchPortfolio: fetchPortfolio,
-        fetchWizardRecommendation: fetchWizardRecommendation,
+        setStrategyName: setStrategyName,
+        addLegDirect: addLegDirect,
+        triggerAnalyze: triggerAnalyze,
+        executeTrackerAction: executeTrackerAction,
+        pollTracker: pollTracker,
         openOrderbook: openOrderbook,
-        closeOrderbook: closeOrderbook
+        closeOrderbook: closeOrderbook,
+        switchSubTab: switchSubTab,
+        buildStrategy: buildStrategy,
+        setChainView: setChainView
     };
 })();

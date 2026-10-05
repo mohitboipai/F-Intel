@@ -292,11 +292,11 @@ class GexRebalanceEngine:
                 if peak_lots == 0:
                     peak_lots = int(round(abs(lots_arr[min_idx])))
 
-        # Ensure realistic bounds (at least 45 pts from spot, max 140 pts)
+        # Ensure realistic dynamic bounds (minimum 25 pts buffer, up to 250 pts cascade runway)
         if direction == "BULLISH_CE":
-            s_zero = max(spot + 45.0, min(spot + 140.0, s_zero))
+            s_zero = max(spot + 25.0, min(spot + 250.0, s_zero))
         else:
-            s_zero = min(spot - 45.0, max(spot - 140.0, s_zero))
+            s_zero = min(spot - 25.0, max(spot - 250.0, s_zero))
 
         if peak_lots == 0 and gex_res and gex_res.get('net_gex_lots_50pt'):
             peak_lots = abs(int(round(gex_res['net_gex_lots_50pt'])))
@@ -352,11 +352,21 @@ class GexRebalanceEngine:
             otm_candidates = sub[(sub['strike'] < spot) & (sub['strike'] >= target_low)].copy()
 
         if not otm_candidates.empty:
-            # Score by Gamma Convexity = Gamma / Price (Bang for Buck)
+            # Score by Gamma-Volga Convexity = (Gamma * max(0.5, Volga)) / Price
+            if 'vomma' in otm_candidates.columns:
+                vom_series = pd.to_numeric(otm_candidates['vomma'], errors='coerce')
+                s_vomma = vom_series.fillna(1.0) if isinstance(vom_series, pd.Series) else pd.Series(1.0, index=otm_candidates.index)
+                volga_proxy = np.maximum(0.5, s_vomma)
+            elif 'volga' in otm_candidates.columns:
+                vol_series = pd.to_numeric(otm_candidates['volga'], errors='coerce')
+                s_volga = vol_series.fillna(1.0) if isinstance(vol_series, pd.Series) else pd.Series(1.0, index=otm_candidates.index)
+                volga_proxy = np.maximum(0.5, s_volga)
+            else:
+                volga_proxy = 1.0
             otm_candidates['convexity'] = np.where(otm_candidates['price'] > 0.5,
-                                                   otm_candidates.get('gamma', 0.001) / otm_candidates['price'], 0.0)
-            # Filter for realistic sweet spot: price between ₹5 and ₹40
-            sweet_spot = otm_candidates[(otm_candidates['price'] >= 5.0) & (otm_candidates['price'] <= 40.0)]
+                                                   (otm_candidates.get('gamma', 0.001) * volga_proxy) / otm_candidates['price'], 0.0)
+            # Filter for realistic sweet spot: price between ₹12 and ₹48 (the ₹30 sweet spot)
+            sweet_spot = otm_candidates[(otm_candidates['price'] >= 12.0) & (otm_candidates['price'] <= 48.0)]
             best_otm = sweet_spot.loc[sweet_spot['convexity'].idxmax()] if not sweet_spot.empty else otm_candidates.iloc[0]
 
             otm_strike = float(best_otm['strike'])
@@ -364,8 +374,8 @@ class GexRebalanceEngine:
             otm_delta = float(best_otm.get('delta', 0.15 if opt_type == 'CE' else -0.15))
             otm_gamma = float(best_otm.get('gamma', 0.003))
             otm_theta = float(best_otm.get('theta', 0.0))
-            # Active on Expiry or 1DTE
-            otm_active = (dte <= 1.5)
+            # Active on Expiry or 1DTE, or when high convexity exists
+            otm_active = (dte <= 1.5) or (float(best_otm['convexity']) > 0.0001)
 
         primary_atm = {
             'strike': atm_strike,

@@ -157,6 +157,97 @@ class TestAnalysisEnginesAudit(unittest.TestCase):
         self.assertIn('required_hedge_flow', res)
         self.assertIn('inventory_changes', res)
 
+    def test_local_gex_and_spot_zero_gamma(self):
+        from OptionAnalytics import OptionAnalytics
+        from calculations.GexEngine import GexEngine
+
+        df_chain = pd.DataFrame([
+            {'strike': 24400.0, 'type': 'PE', 'oi': 8000000.0, 'iv': 0.14, 'dte': 1.0, 'price': 60.0},
+            {'strike': 24450.0, 'type': 'PE', 'oi': 6000000.0, 'iv': 0.14, 'dte': 1.0, 'price': 40.0},
+            {'strike': 24500.0, 'type': 'CE', 'oi': 5000000.0, 'iv': 0.14, 'dte': 1.0, 'price': 50.0},
+            {'strike': 24600.0, 'type': 'CE', 'oi': 9000000.0, 'iv': 0.14, 'dte': 1.0, 'price': 20.0},
+            {'strike': 24900.0, 'type': 'CE', 'oi': 20000000.0, 'iv': 0.14, 'dte': 1.0, 'price': 2.0},  # Far OTM call
+        ])
+
+        # Test OptionAnalytics
+        res_oa = OptionAnalytics.compute_gex(df_chain, 24480.0, T=1.0/365.0)
+        self.assertIn('local_net_gex', res_oa)
+        self.assertIn('local_regime', res_oa)
+        self.assertIn('gex_flip_point', res_oa)
+        self.assertTrue(24000.0 <= res_oa['gex_flip_point'] <= 25000.0)
+
+        # Test GexEngine
+        engine = GexEngine(lot_size=65)
+        res_ge = engine.calculate_gex(df_chain, 24480.0)
+        self.assertIn('local_net_gex', res_ge)
+        self.assertIn('local_net_gex_lots', res_ge)
+        self.assertIn('local_regime', res_ge)
+        self.assertIn('zero_gamma_level', res_ge)
+        self.assertTrue(24000.0 <= res_ge['zero_gamma_level'] <= 25000.0)
+
+    def test_oi_velocity_4_quadrant_flow_attribution(self):
+        from calculations.OiVelocityEngine import OiVelocityEngine
+
+        engine = OiVelocityEngine(lot_size=65)
+        # Snapshot 1: Baseline
+        snap1 = {
+            'ts': 1000.0,
+            'time_str': '10:00:00',
+            'spot': 24500.0,
+            'oi_map': {(24400.0, 'PE'): 100000, (24600.0, 'CE'): 100000},
+            'price_map': {(24400.0, 'PE'): 30.0, (24600.0, 'CE'): 40.0}
+        }
+        # Snapshot 2: Panic put buying during market dump (Spot 24420, Put price +15, Put OI +30k)
+        snap2 = {
+            'ts': 1300.0,
+            'time_str': '10:05:00',
+            'spot': 24420.0,
+            'oi_map': {(24400.0, 'PE'): 130000, (24600.0, 'CE'): 100000},
+            'price_map': {(24400.0, 'PE'): 45.0, (24600.0, 'CE'): 20.0}
+        }
+
+        vel = engine.calculate_velocity([snap1, snap2], timeframe='5m', spot=24420.0)
+        self.assertTrue(vel['ok'])
+
+        # Verify that panic put buying (PE OI up, PE price up) results in PUT_BUYING_PANIC signal
+        pe_row = next((r for r in vel['strikes'] if r['strike'] == 24400.0), None)
+        self.assertIsNotNone(pe_row)
+        if pe_row:
+            self.assertEqual(pe_row['put_flow'], 'PUT_LONG_BUILDUP')
+            self.assertEqual(pe_row['signal'], 'PUT_BUYING_PANIC')
+
+        # Multi-timeframe bias should NOT be bullish
+        tf_5m = vel.get('multi_tf_matrix', {}).get('5m') or vel.get('analysis', {})
+        # Net velocity must be negative (bearish force)
+        pe_net_vel = pe_row['net_vel'] if pe_row else 0
+        self.assertLess(pe_net_vel, 0, "Panic put buying must generate negative/bearish net velocity")
+
+    def test_key_levels_engine_dynamic_cache_invalidation(self):
+        engine = KeyLevelsEngine()
+        df = engine.parse_chain(self.mock_chain_data)
+        
+        # Initial calculation at 24500
+        walls1 = engine.calculate_oi_walls(df, 24500.0)
+        self.assertEqual(walls1['call_wall'], 24600)
+        
+        # If spot moves by 25 points to 24525, cache should invalidate immediately
+        walls2 = engine.calculate_oi_walls(df, 24525.0)
+        self.assertEqual(walls2['cached_spot'], 24525.0)
+
+    def test_dealer_position_engine_charm_and_vanna_rates(self):
+        pos_engine = DealerPositionEngine(lot_size=65)
+        df_chain = pd.DataFrame([
+            {'strike': 24400.0, 'type': 'PE', 'oi': 50000.0, 'iv': 0.14, 'dte': 0.5},
+            {'strike': 24500.0, 'type': 'CE', 'oi': 60000.0, 'iv': 0.14, 'dte': 0.5},
+        ])
+        inv = pos_engine.calculate_dealer_inventory(df_chain, 24500.0)
+        self.assertIn('charm_lots_per_hour', inv)
+        self.assertIn('vanna_lots_per_iv_point', inv)
+        self.assertIn('charm_bias', inv)
+        self.assertIsInstance(inv['charm_lots_per_hour'], float)
+        self.assertIsInstance(inv['vanna_lots_per_iv_point'], float)
+
 
 if __name__ == '__main__':
     unittest.main()
+

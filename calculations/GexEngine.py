@@ -192,20 +192,60 @@ class GexEngine:
         dist_call_wall = abs(spot_price - call_wall) if call_wall > 0 else 0.0
         dist_put_wall = abs(spot_price - put_wall) if put_wall > 0 else 0.0
 
-        # Identify Zero Gamma Level (Interpolated Flip Point)
-        sorted_strikes = profile.index.sort_values()
+        # Local Spot-Band GEX (Within ±85 pts of Spot)
+        local_band_pts = max(75.0, spot_price * 0.0075)
+        local_mask = (df['strike'] >= spot_price - local_band_pts) & (df['strike'] <= spot_price + local_band_pts)
+        local_net_gex = float(df.loc[local_mask, 'gex_oi'].sum()) if local_mask.any() else net_gex
+        local_net_gex_lots = float(df.loc[local_mask, 'gex_lots_50pt'].sum()) if local_mask.any() else net_gex_lots
+        local_regime = "LOCAL_LONG_GAMMA" if local_net_gex >= 0 else "LOCAL_SHORT_GAMMA"
+
+        # Identify True Zero Gamma Level (Continuous Spot-Shift Root Finding)
         flip_point = 0.0
-        
-        for i in range(len(sorted_strikes) - 1):
-            g1 = profile[sorted_strikes[i]]
-            g2 = profile[sorted_strikes[i + 1]]
-            if g1 * g2 < 0:
-                # Basic linear interpolation for the exact 0 crossing
-                w1 = abs(g2) / (abs(g1) + abs(g2) + 1e-9)
-                w2 = abs(g1) / (abs(g1) + abs(g2) + 1e-9)
-                flip_point = (sorted_strikes[i] * w1) + (sorted_strikes[i+1] * w2)
-                break
-                
+        try:
+            k_arr = np.asarray(df['strike'].values, dtype=float)
+            iv_arr = np.maximum(np.asarray(df['iv'].values, dtype=float), 1e-4)
+            d_sign = np.asarray(dealer_sign, dtype=float)
+            tot_sh = np.asarray(total_shares.values if hasattr(total_shares, 'values') else total_shares, dtype=float)
+            T_arr = np.maximum(np.asarray(T_years, dtype=float), 1e-5)
+
+            # Test spots in band around spot
+            test_spots = np.linspace(spot_price - 350.0, spot_price + 350.0, 71)
+            grid_gex = []
+            for s_sim in test_spots:
+                s_safe = max(float(s_sim), 1e-4)
+                gamma_sim = self.compute_gamma_vectorized(s_safe, k_arr, T_arr, iv_arr)
+                scale_sim = s_safe * s_safe * self.gex_scaling
+                grid_gex.append(float(np.sum(d_sign * gamma_sim * tot_sh * scale_sim)))
+
+            grid_gex_arr = np.array(grid_gex)
+            sign_changes = np.where(np.diff(np.sign(grid_gex_arr)) != 0)[0]
+            if len(sign_changes) > 0:
+                best_idx = min(sign_changes, key=lambda i: abs(test_spots[i] - spot_price))
+                s1, s2 = test_spots[best_idx], test_spots[best_idx + 1]
+                g1, g2 = grid_gex_arr[best_idx], grid_gex_arr[best_idx + 1]
+                flip_point = float(s1 - g1 * (s2 - s1) / (g2 - g1)) if g2 != g1 else float(s1)
+            else:
+                # Wider search if no flip in immediate band
+                wider_spots = np.linspace(spot_price - 750.0, spot_price + 750.0, 31)
+                wider_gex = []
+                for s_sim in wider_spots:
+                    s_safe = max(float(s_sim), 1e-4)
+                    gamma_sim = self.compute_gamma_vectorized(s_safe, k_arr, T_arr, iv_arr)
+                    scale_sim = s_safe * s_safe * self.gex_scaling
+                    wider_gex.append(float(np.sum(d_sign * gamma_sim * tot_sh * scale_sim)))
+                w_arr = np.array(wider_gex)
+                w_cross = np.where(np.diff(np.sign(w_arr)) != 0)[0]
+                if len(w_cross) > 0:
+                    best_w = min(w_cross, key=lambda i: abs(wider_spots[i] - spot_price))
+                    s1, s2 = wider_spots[best_w], wider_spots[best_w + 1]
+                    g1, g2 = w_arr[best_w], w_arr[best_w + 1]
+                    flip_point = float(s1 - g1 * (s2 - s1) / (g2 - g1)) if g2 != g1 else float(s1)
+                else:
+                    flip_point = float(test_spots[np.argmin(np.abs(grid_gex_arr))])
+        except Exception:
+            sorted_strikes = list(profile.index.sort_values())
+            flip_point = float(sorted_strikes[int(np.argmin(np.abs([profile[k] for k in sorted_strikes])))]) if len(sorted_strikes) > 0 else float(spot_price)
+
         dist_from_zero = (spot_price - flip_point) if flip_point > 0 else 0.0
         
         # Spot Gamma (GEX at nearest strike)
@@ -234,6 +274,9 @@ class GexEngine:
         
         return {
             'net_gex': float(net_gex),
+            'local_net_gex': float(local_net_gex),
+            'local_net_gex_lots': float(local_net_gex_lots),
+            'local_regime': local_regime,
             'net_gex_lots_50pt': float(net_gex_lots),
             'net_gex_crores_100pt': float(net_gex_crores),
             'call_wall': call_wall,

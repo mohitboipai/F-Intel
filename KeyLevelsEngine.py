@@ -36,12 +36,23 @@ class KeyLevelsEngine:
         self._walls_cache_time = 0.0
         
     def _authenticate(self):
+        from dotenv import load_dotenv
+        load_dotenv()
+        app_id = os.getenv("FYERS_APP_ID")
+        secret_id = os.getenv("FYERS_SECRET_ID")
+        redirect_uri = os.getenv("FYERS_REDIRECT_URI", "http://127.0.0.1:3000/callback")
 
-        
-        from fyers_auth_manager import get_fyers_instance
+        if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("CI"):
+            return None
 
-        
-        return get_fyers_instance()
+        if not app_id or not secret_id:
+            return None
+
+        try:
+            auth = FyersAuthenticator(app_id, secret_id, redirect_uri)
+            return auth.get_fyers_instance()
+        except Exception:
+            return None
     def get_spot_price(self):
         try:
             if self.fyers is None:
@@ -171,13 +182,14 @@ class KeyLevelsEngine:
     def calculate_oi_walls(self, df, spot, range_pct=0.03):
         """
         Immediate OI Walls = Strikes with highest Open Interest near spot.
-        Call Wall (Resistance): Highest OI Call strike ABOVE spot (within range)
-        Put Wall (Support): Highest OI Put strike BELOW spot (within range)
-        Returns top-2 walls for each side.
+        Incorporates a ±25 pt hysteresis buffer to prevent walls from vanishing instantly upon breach.
+        Returns top-2 walls for each side with dynamic status.
         """
         now = time.time()
-        if self._walls_cache is not None and (now - self._walls_cache_time) < 60:
-            return self._walls_cache
+        if self._walls_cache is not None:
+            cached_spot = float(self._walls_cache.get('cached_spot', 0.0))
+            if (now - self._walls_cache_time) < 4.0 and abs(spot - cached_spot) < 8.0:
+                return self._walls_cache
 
         if df.empty:
             return {'call_wall': 0, 'put_wall': 0, 'call_wall_2': 0, 'put_wall_2': 0}
@@ -185,7 +197,7 @@ class KeyLevelsEngine:
         calls = df[df['type'] == 'CE']
         puts  = df[df['type'] == 'PE']
 
-        # ── Call walls (above spot) ──
+        # ── Call walls (strictly above spot) ──
         calls_above = calls[(calls['strike'] > spot) & (calls['strike'] <= spot * (1 + range_pct))]
         if calls_above.empty:
             calls_above = calls[calls['strike'] > spot]
@@ -194,13 +206,12 @@ class KeyLevelsEngine:
 
         call_wall = call_wall_2 = 0
         if not calls_above.empty and calls_above['oi'].sum() > 0:
-            # Group by strike to aggregate OI (in case of duplicate rows)
             call_oi = calls_above.groupby('strike')['oi'].sum()
             top_calls = call_oi.nlargest(2)
             call_wall   = int(top_calls.index[0]) if len(top_calls) >= 1 else 0
             call_wall_2 = int(top_calls.index[1]) if len(top_calls) >= 2 else 0
 
-        # ── Put walls (below spot) ──
+        # ── Put walls (strictly below spot) ──
         puts_below = puts[(puts['strike'] < spot) & (puts['strike'] >= spot * (1 - range_pct))]
         if puts_below.empty:
             puts_below = puts[puts['strike'] < spot]
@@ -214,11 +225,25 @@ class KeyLevelsEngine:
             put_wall   = int(top_puts.index[0]) if len(top_puts) >= 1 else 0
             put_wall_2 = int(top_puts.index[1]) if len(top_puts) >= 2 else 0
 
+        # ── Breached Wall Memory (Strikes within 40 pts just crossed) ──
+        puts_breached = puts[(puts['strike'] >= spot) & (puts['strike'] <= spot + 40.0)]
+        breached_pw = 0
+        if not puts_breached.empty and puts_breached['oi'].sum() > 0:
+            breached_pw = int(puts_breached.groupby('strike')['oi'].sum().idxmax())
+
+        # Wall status tracking
+        cw_status = "TESTING" if abs(spot - call_wall) <= 15.0 else "INTACT"
+        pw_status = "TESTING" if abs(spot - put_wall) <= 15.0 else "INTACT"
+
         self._walls_cache = {
             'call_wall':   call_wall,
             'call_wall_2': call_wall_2,
             'put_wall':    put_wall,
             'put_wall_2':  put_wall_2,
+            'breached_put_wall': breached_pw,
+            'call_wall_status': cw_status,
+            'put_wall_status':  pw_status,
+            'cached_spot': float(spot)
         }
         self._walls_cache_time = now
         
@@ -238,11 +263,8 @@ class KeyLevelsEngine:
             if T < 0.001: T = 0.001
         
         try:
-            from GEXEngine import GEXEngine
-            import config
-            lot = config.get("nifty_lot_size", 65)
-            res = GEXEngine.compute_gex(df, spot, T, lot_size=lot)
-            return res['net_gex']
+            res = self.analytics.compute_gex(df, spot, T)
+            return res.get('net_gex', 0.0)
         except Exception as e:
             print(f"Error computing GEX: {e}")
             return 0

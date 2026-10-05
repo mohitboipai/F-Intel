@@ -27,7 +27,7 @@ except ImportError:
 
 from NiftyHestonMC import NiftyHestonMC, HestonMath
 
-RISK_FREE = 0.07   # 7% Indian risk-free — must match StrategyEngine
+RISK_FREE = 0.051274   # RBI 91-day T-bill rate — must match StrategyEngine.RISK_FREE
 
 
 class HestonCalibrator:

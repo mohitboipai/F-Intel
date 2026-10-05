@@ -222,9 +222,24 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
 # STEP 3 — DATASERVER
 # ──────────────────────────────────────────────────────────────────────────────
 
+import socket
+
+def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            return s.connect_ex((host, port)) == 0
+    except Exception:
+        return False
+
+
 def _step3_dataserver(launcher_log) -> subprocess.Popen:
     print()
     print(_yellow("  [1/2] Starting DataHub (DataServer.py)..."))
+
+    if _is_port_in_use(8082):
+        print(_bright_yellow("  ⚠ Port 8082 is already active (DataHub may already be running)."))
+        launcher_log.warning("Port 8082 in use before launch.")
 
     ds = _popen("DataServer.py")
     _start_stream_thread(ds, "DataServer")
@@ -238,9 +253,6 @@ def _step3_dataserver(launcher_log) -> subprocess.Popen:
     return ds
 
 
-
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # STEP 4 — VOLATILITY ANALYZER (interactive — no stdout pipe)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -249,8 +261,7 @@ def _step4_analyzer(launcher_log) -> subprocess.Popen:
     print()
     print(_yellow("  [2/2] Starting Volatility Analyzer (VolatilityAnalyzer.py)..."))
     print(_dim("  " + "─" * 55))
-    print(_dim("  Note: VolatilityAnalyzer will ask for expiries — enter the same dates above."))
-    print(_dim("  (Future update will read them automatically from fintel_session.json)"))
+    print(_green("  ✓ Expiries synchronized automatically from fintel_session.json"))
     print()
 
     va = subprocess.Popen(

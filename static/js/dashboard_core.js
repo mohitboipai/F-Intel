@@ -90,7 +90,7 @@
             if (window.location.hash !== '#' + name) {
                 window.history.replaceState(null, '', '#' + name);
             }
-        } catch (e) {}
+        } catch (e) { }
 
         // First time tab is activated, ensure its initial Plotly scripts run in visible context
         initInitialTabPlotly(name);
@@ -315,7 +315,7 @@
                     (new Function(text))();
                     var el = document.getElementById(divId);
                     if (el && typeof window.Plotly.Plots.resize === 'function') {
-                        try { window.Plotly.Plots.resize(el); } catch (e) {}
+                        try { window.Plotly.Plots.resize(el); } catch (e) { }
                     }
                 } catch (err) {
                     console.warn('Plotly render error for ' + divId + ':', err);
@@ -351,7 +351,7 @@
             }
             var el = document.getElementById(id);
             if (el && window.Plotly && typeof window.Plotly.Plots.resize === 'function') {
-                try { window.Plotly.Plots.resize(el); } catch (e) {}
+                try { window.Plotly.Plots.resize(el); } catch (e) { }
             }
         });
     }
@@ -843,6 +843,14 @@
                         else pollGexAndDealer();
                     }
 
+                    if (msg.type === 'gate_update') {
+                        if (msg.payload) updateGateUI(msg.payload);
+                    }
+
+                    if (msg.type === 'dsp_update') {
+                        if (msg.payload) updateDspUI(msg.payload);
+                    }
+
                     if (msg.type === 'gamma_explosion_update' && window.GammaExplosionTerminal) {
                         window.GammaExplosionTerminal.handleWsMessage(msg);
                     }
@@ -862,7 +870,7 @@
                     if (msg.type === 'iv_surface_update' && window.IvSurfaceTerminal) {
                         window.IvSurfaceTerminal.handleWsMessage(msg);
                     }
-                } catch (e) {}
+                } catch (e) { }
             };
 
             ws.onerror = function () {
@@ -915,7 +923,7 @@
         if (Object.keys(update).length > 0) {
             try {
                 window.Plotly.relayout(chartEl, update);
-            } catch (e) {}
+            } catch (e) { }
         }
     }
     window.updateGexChartSpot = updateGexChartSpot;
@@ -958,24 +966,145 @@
     }
     window.scrubInstitutionalAndNseText = scrubInstitutionalAndNseText;
 
+    // ── Real-Time Execution Gatekeeper & Zero-Lag DSP UI Handlers ──
+    function updateGateUI(gateData) {
+        if (!gateData) return;
+        window._lastGateData = gateData;
+        var allowed = !!(gateData.allow_trade || gateData.gate_allow_trade);
+        var regime = gateData.regime || gateData.gate_regime || '';
+        var reason = gateData.reason || gateData.gate_reason || '';
+        var isBuffer = (regime === 'Buffer Zone' || regime.indexOf('Buffer') !== -1);
+        
+        var color = allowed ? '#00e676' : (isBuffer ? '#ffd54f' : '#ff3366');
+        if (allowed && regime === 'Volatility Reset') color = '#00e5ff';
+        
+        var gateStatusText = allowed ? 'ARMED' : (isBuffer ? 'BUFFER' : 'BLOCKED');
+        var topText = allowed ? 'GATE: OPEN' : (isBuffer ? 'GATE: LOCKED' : 'GATE: BLOCKED');
+
+        // 1. Top Navigation Bar Badge
+        var topBadge = document.getElementById('top-gate-badge');
+        if (topBadge) {
+            topBadge.style.color = color;
+            topBadge.style.borderColor = color + '55';
+            topBadge.style.background = color + '18';
+            if (reason) topBadge.title = reason;
+        }
+        var topDot = document.getElementById('top-gate-dot');
+        if (topDot) topDot.style.background = color;
+        var topTextEl = document.getElementById('top-gate-text');
+        if (topTextEl) topTextEl.textContent = topText;
+
+        // 2. Spot Movement Trajectory Header Badge
+        var execBadge = document.getElementById('execution-gate-badge');
+        if (execBadge) {
+            var icon = allowed ? '🟢 ' : (isBuffer ? '🟡 ' : '🔴 ');
+            var badgeLabel = allowed 
+                ? (icon + 'GATE: OPEN (' + (regime || 'Convexity') + ')')
+                : (isBuffer ? (icon + 'GATE: LOCKED (S_flip Buffer Zone ±0.3%)') : (icon + 'GATE: BLOCKED (' + (regime || 'Positive GEX Pinning') + ')'));
+            execBadge.textContent = badgeLabel;
+            execBadge.style.color = color;
+            execBadge.style.background = color + '18';
+            execBadge.style.borderColor = color + '44';
+            if (reason) execBadge.title = reason;
+        }
+
+        // 3. Option Chain Key Metrics Box (EXECUTION GATE)
+        var chainBox = document.getElementById('chain-gate-box');
+        if (chainBox) {
+            chainBox.style.borderLeftColor = color;
+        }
+        var chainVal = document.getElementById('chain-gate-val');
+        if (chainVal) {
+            chainVal.textContent = gateStatusText;
+            chainVal.style.color = color;
+        }
+        var chainSub = document.getElementById('chain-gate-sub');
+        if (chainSub) {
+            chainSub.textContent = regime || (allowed ? 'Convexity Buy Allowed' : 'Chop Filtering');
+            chainSub.style.color = color;
+        }
+    }
+
+    function updateDspUI(dspData) {
+        if (!dspData) return;
+        window._lastDspData = dspData;
+        var domCycle = dspData.dominant_cycle || 20;
+        var trigger = dspData.dsp_trigger || (dspData.call_trigger ? 'LONG' : (dspData.put_trigger ? 'SHORT' : 'NEUTRAL'));
+        var ssSlope = dspData.ss_slope !== undefined ? dspData.ss_slope : 0;
+        var cog = dspData.cog !== undefined ? dspData.cog : 0;
+        var cogSig = dspData.cog_signal !== undefined ? dspData.cog_signal : 0;
+
+        var dspColor = '#00e5ff';
+        var dspText = 'DSP: CYCLE ' + domCycle;
+        if (trigger === 'CALL' || trigger === 'LONG') {
+            dspColor = '#00e676';
+            dspText = 'DSP: LONG (P=' + domCycle + ')';
+        } else if (trigger === 'PUT' || trigger === 'SHORT') {
+            dspColor = '#ff3366';
+            dspText = 'DSP: SHORT (P=' + domCycle + ')';
+        }
+
+        // 1. Top Bar DSP Badge
+        var topDspBadge = document.getElementById('top-dsp-badge');
+        if (topDspBadge) {
+            topDspBadge.style.color = dspColor;
+            topDspBadge.style.borderColor = dspColor + '55';
+            topDspBadge.style.background = dspColor + '18';
+            topDspBadge.title = 'MESA Cycle: ' + domCycle + ' bars | SS Slope: ' + (ssSlope >= 0 ? '+' : '') + ssSlope.toFixed(2) + ' | COG: ' + cog.toFixed(2) + ' (Sig: ' + cogSig.toFixed(2) + ')';
+        }
+        var topDspDot = document.getElementById('top-dsp-dot');
+        if (topDspDot) topDspDot.style.background = dspColor;
+        var topDspText = document.getElementById('top-dsp-text');
+        if (topDspText) topDspText.textContent = dspText;
+
+        // 2. Option Chain DSP Box
+        var chainDspVal = document.getElementById('chain-dsp-val');
+        if (chainDspVal) {
+            chainDspVal.textContent = trigger !== 'NEUTRAL' ? trigger : (domCycle + ' Bars');
+            chainDspVal.style.color = dspColor;
+        }
+        var chainDspSub = document.getElementById('chain-dsp-sub');
+        if (chainDspSub) {
+            chainDspSub.textContent = 'MESA ' + domCycle + 'b | SS ' + (ssSlope >= 0 ? '+' : '') + ssSlope.toFixed(2);
+            chainDspSub.style.color = dspColor;
+        }
+    }
+
     // ── Real-Time GEX & Dealer Live Engine ──
     function updateGexUI(gexData) {
         if (!gexData) return;
         window._lastGexData = gexData;
+        if (gexData.gate_allow_trade !== undefined || gexData.allow_trade !== undefined || gexData.gate_regime !== undefined) {
+            updateGateUI(gexData);
+        }
         var netCr = gexData.net_gex_cr !== undefined ? gexData.net_gex_cr : (gexData.net_gex_crores !== undefined ? gexData.net_gex_crores : (gexData.net_gex ? gexData.net_gex / 1e7 : 0));
+        var localNetCr = gexData.local_net_gex_cr !== undefined ? gexData.local_net_gex_cr : (gexData.local_net_gex !== undefined ? (gexData.local_net_gex / 1e7) : netCr);
         var isLong = netCr >= 0;
-        var color = isLong ? '#00e676' : '#ff3366';
+        var localIsLong = localNetCr >= 0;
+        var color = localIsLong ? '#00e676' : '#ff3366';
         var sign = isLong ? '+' : '';
-        var regimeText = isLong ? 'LONG GAMMA (DEALER PINNING)' : 'SHORT GAMMA (TREND ACCELERATION)';
-        var regimeShort = isLong ? 'Long Gamma Pin' : 'Short Gamma Trend';
+        var localSign = localIsLong ? '+' : '';
+        var isDivergent = (isLong !== localIsLong);
+
+        var regimeText = localIsLong ? 'LOCAL LONG GAMMA (PINNING)' : 'LOCAL SHORT GAMMA (ACCELERATION)';
+        var regimeShort = isDivergent 
+            ? (localIsLong ? 'Local Pin / Chain Trend' : 'Local Short / Chain Pin')
+            : (localIsLong ? 'Long Gamma Pin' : 'Short Gamma Trend');
 
         // 1. Live Net GEX Badge (Spot Movement Card Header)
         var liveBadge = document.getElementById('live-net-gex-badge');
         if (liveBadge) {
-            liveBadge.textContent = 'LIVE NET GEX: ' + sign + netCr.toFixed(1) + ' Cr (' + regimeShort + ')';
-            liveBadge.style.color = color;
-            liveBadge.style.borderColor = isLong ? 'rgba(0,230,118,0.5)' : 'rgba(255,51,102,0.5)';
-            liveBadge.style.background = isLong ? 'rgba(0,230,118,0.1)' : 'rgba(255,51,102,0.1)';
+            if (gexData.local_net_gex !== undefined && isDivergent) {
+                liveBadge.textContent = 'LOCAL GEX: ' + localSign + localNetCr.toFixed(1) + ' Cr (Chain: ' + sign + netCr.toFixed(1) + ' Cr - DIVERGENT)';
+                liveBadge.style.color = '#ff9800';
+                liveBadge.style.borderColor = 'rgba(255,152,0,0.6)';
+                liveBadge.style.background = 'rgba(255,152,0,0.12)';
+            } else {
+                liveBadge.textContent = 'LIVE NET GEX: ' + sign + netCr.toFixed(1) + ' Cr (' + regimeShort + ')';
+                liveBadge.style.color = color;
+                liveBadge.style.borderColor = localIsLong ? 'rgba(0,230,118,0.5)' : 'rgba(255,51,102,0.5)';
+                liveBadge.style.background = localIsLong ? 'rgba(0,230,118,0.1)' : 'rgba(255,51,102,0.1)';
+            }
         }
 
         // 2. Option Chain Key Metrics Box (LIVE NET GEX)
@@ -986,11 +1115,17 @@
         }
         var chainNetBox = document.getElementById('chain-net-gex-box');
         if (chainNetBox) {
-            chainNetBox.style.borderLeftColor = color;
+            chainNetBox.style.borderLeftColor = isDivergent ? '#ff9800' : color;
         }
         var chainSubEl = document.getElementById('chain-gex-regime-sub');
         if (chainSubEl) {
-            chainSubEl.textContent = regimeShort;
+            if (isDivergent) {
+                chainSubEl.textContent = '⚠️ Local ' + (localIsLong ? 'Pin' : 'Short') + ' (' + localSign + localNetCr.toFixed(1) + ' Cr)';
+                chainSubEl.style.color = '#ff9800';
+            } else {
+                chainSubEl.textContent = regimeShort;
+                chainSubEl.style.color = '';
+            }
         }
 
         // 3. Tab 5: Executive Dealer Positioning Cards
@@ -1010,7 +1145,7 @@
         }
         var dealerRegimeDesc = document.getElementById('dealer-regime-desc');
         if (dealerRegimeDesc) {
-            dealerRegimeDesc.textContent = isLong 
+            dealerRegimeDesc.textContent = isLong
                 ? 'Dealers counter-trade momentum: selling rallies and buying dips, compressing realized volatility.'
                 : 'Dealers amplify momentum: buying rallies and selling dips, creating rapid breakout runaway risk.';
         }
@@ -1022,7 +1157,7 @@
         var pw2 = gexData.put_wall_2 || 0;
         var cw2 = gexData.call_wall_2 || 0;
         var flip = gexData.zero_gamma_level || gexData.gex_flip_point || 0;
-        var maxPain = gexData.max_pain || (pw1 && cw1 ? Math.round((pw1 + cw1)/100)*50 : 0);
+        var maxPain = gexData.max_pain || (pw1 && cw1 ? Math.round((pw1 + cw1) / 100) * 50 : 0);
         var em = gexData.expected_move_pts || (spotVal ? spotVal * 0.0075 : 150);
 
         var moveRegimeBadge = document.getElementById('spot-move-regime-badge');
@@ -1058,7 +1193,14 @@
         if (outlookEl && pw1 && cw1) {
             var cw2Txt = cw2 ? ' → CW ② (' + cw2 + ')' : '';
             var pw2Txt = pw2 ? ' → PW ② (' + pw2 + ')' : '';
-            if (isLong) {
+            if (isDivergent && !localIsLong) {
+                outlookEl.innerHTML = '<span style="color:#ff9800;font-weight:700;">⚠️ GEX DIVERGENCE:</span> Broad chain is +' + netCr.toFixed(1) + ' Cr, but <strong>LOCAL SPOT GEX IS SHORT (' + localNetCr.toFixed(1) + ' Cr)</strong>. ' +
+                    'Dealers around spot are selling dips and accelerating downside momentum despite broad market pinning appearance! ' +
+                    'Watch Put Wall breach: breakdown &lt; ' + (pw1 - 15) + ' triggers rapid cascade selling' + pw2Txt + '.';
+            } else if (isDivergent && localIsLong) {
+                outlookEl.innerHTML = '<span style="color:#ff9800;font-weight:700;">⚠️ GEX DIVERGENCE:</span> Local spot GEX is +' + localNetCr.toFixed(1) + ' Cr (pinning), but broad chain is short (' + netCr.toFixed(1) + ' Cr). ' +
+                    'Spot magnetically cushioned locally within <strong>' + pw1 + ' – ' + cw1 + '</strong>, but macro trend risk persists outside corridor.';
+            } else if (localIsLong) {
                 outlookEl.innerHTML = 'Dealer hedging dampens volatility within <strong>' + pw1 + ' – ' + cw1 + '</strong> pinning corridor. ' +
                     'Spot magnetically pulled toward Max Pain (<strong>' + maxPain + '</strong>). ' +
                     'Upside breakout &gt; ' + (cw1 + 25) + ' triggers dealer short squeeze' + cw2Txt + '. ' +
@@ -1110,6 +1252,7 @@
             var texts = [];
             var tickVals = [];
             var tickText = [];
+            var customData = [];
 
             filtered.forEach(function (st) {
                 yVals.push(st.strike);
@@ -1119,6 +1262,9 @@
                 xVals.push(val);
                 colors.push(val >= 0 ? '#66bb6a' : '#ff4444');
                 texts.push((val >= 0 ? '+' : '') + val.toFixed(1) + ' Cr');
+                var vCr = st.vanna_cr !== undefined ? st.vanna_cr : 0;
+                var cCr = st.charm_cr !== undefined ? st.charm_cr : 0;
+                customData.push([vCr, cCr]);
             });
 
             var minY = yVals[0] - 25;
@@ -1129,7 +1275,9 @@
                     x: [xVals],
                     y: [yVals],
                     text: [texts],
-                    'marker.color': [colors]
+                    'marker.color': [colors],
+                    customdata: [customData],
+                    hovertemplate: ['<b>Strike: %{y}</b><br>Net GEX: %{x:+.2f} Cr<br>Net Vanna: %{customdata[0]:+.2f} Cr<br>Net Charm: %{customdata[1]:+.2f} Cr<extra></extra>']
                 }, [0]);
 
                 var chartTitle = 'GEX DISTRIBUTION & Spot Movement Trajectory | Net GEX: ' + sign + netCr.toFixed(1) + ' Cr';
@@ -1182,21 +1330,173 @@
 
     function pollGexAndDealer() {
         // If WebSocket is active and has populated data, skip HTTP poll to save bandwidth
-        if (ws && ws.readyState === WebSocket.OPEN && window._lastGexData && window._lastDealerData) {
+        if (ws && ws.readyState === WebSocket.OPEN && window._lastGexData && window._lastDealerData && window._lastGateData) {
             return;
         }
         Promise.all([
             fetch('/api/gex?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; }),
-            fetch('/api/dealer?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; })
+            fetch('/api/dealer?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; }),
+            fetch('/api/gate?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; }),
+            fetch('/api/dsp?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; })
         ]).then(function (results) {
             if (results[0]) updateGexUI(results[0]);
             if (results[1]) updateDealerUI(results[1]);
+            if (results[2]) updateGateUI(results[2]);
+            if (results[3]) updateDspUI(results[3]);
             scrubInstitutionalAndNseText();
-        }).catch(function () {});
+        }).catch(function () { });
     }
 
     // ── Expose globally & Initialize ──
     window.switchTab = switchTab;
+    window.updateGateUI = updateGateUI;
+    window.updateDspUI = updateDspUI;
+    window.updateGexUI = updateGexUI;
+    window.updateDealerUI = updateDealerUI;
+
+    function showToast(msg, type) {
+        var existing = document.getElementById('fintel-toast');
+        if (existing) existing.remove();
+        var toast = document.createElement('div');
+        toast.id = 'fintel-toast';
+        toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;background:rgba(15,19,30,0.96);border:1.5px solid ' + (type === 'success' ? '#00e676' : '#00e5ff') + ';color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;font-weight:700;box-shadow:0 8px 32px rgba(0,0,0,0.8);backdrop-filter:blur(8px);pointer-events:none;transition:all 0.3s ease;';
+        toast.innerText = msg;
+        document.body.appendChild(toast);
+        setTimeout(function () {
+            toast.style.opacity = '0';
+            setTimeout(function () { toast.remove(); }, 300);
+        }, 3500);
+    }
+    window.showToast = showToast;
+
+    /**
+     * Send Momentum Trigger Setup directly to Strategy Builder & Paper Portfolio
+     * @param {Object} setup - Setup payload from Momentum Trigger card/popup
+     * @param {string} mode - 'primary', 'rocket', or 'both'
+     */
+    window.fintelSendToBuilder = function (setup, mode) {
+        if (!setup) return;
+        mode = mode || 'primary';
+
+        // 1. Switch dashboard tab to Builder
+        if (typeof window.switchTab === 'function') {
+            window.switchTab('builder');
+        }
+
+        setTimeout(async function () {
+            if (!window.StrategyBuilder) {
+                console.error("StrategyBuilder not loaded");
+                return;
+            }
+
+            // 2. Ensure Strategy Studio view is active
+            StrategyBuilder.switchMainMode('studio');
+            StrategyBuilder.newCustomStrategy();
+
+            const legs = [];
+            let stratName = setup.strategy_name || "Intraday Momentum DSP";
+            let stratSource = setup.strategy_id || "INTRADAY_MOMENTUM_DSP";
+            let primarySl = setup.sl_premium;
+            let targetPremiums = [setup.t1_premium, setup.t2_premium].filter(Boolean);
+
+            if (mode === 'rocket') {
+                // Rocket contract only
+                const r = setup.otm_rocket;
+                if (!r) {
+                    alert("No OTM Rocket contract available for this setup.");
+                    return;
+                }
+                stratName = `${r.strategy_name || 'Convexity Maximizer'} (${r.action})`;
+                stratSource = "CONVEXITY_MAXIMIZER";
+                primarySl = r.stop_loss;
+                targetPremiums = [r.target_1, r.target_2].filter(Boolean);
+
+                legs.push({
+                    id: 'MT_RKT_' + Date.now(),
+                    action: 'BUY',
+                    lots: 1,
+                    expiry: setup.expiry || 'LIVE',
+                    strike: parseFloat(r.strike),
+                    opt_type: r.type || setup.option_type || 'CE',
+                    price: parseFloat(r.entry_limit || r.current_price || 25),
+                    iv: 16.0
+                });
+            } else if (mode === 'both') {
+                // Primary + Rocket combo
+                stratName = `${setup.strategy_name || 'Intraday Momentum'} + Rocket`;
+                stratSource = "MOMENTUM_COMBO";
+
+                legs.push({
+                    id: 'MT_PRI_' + Date.now(),
+                    action: 'BUY',
+                    lots: 1,
+                    expiry: setup.expiry || 'LIVE',
+                    strike: parseFloat(setup.strike),
+                    opt_type: setup.option_type || 'CE',
+                    price: parseFloat(setup.entry_limit || 100),
+                    iv: parseFloat(setup.iv || 15.0)
+                });
+
+                if (setup.otm_rocket && setup.otm_rocket.strike) {
+                    const r = setup.otm_rocket;
+                    legs.push({
+                        id: 'MT_RKT_' + Date.now(),
+                        action: 'BUY',
+                        lots: 1,
+                        expiry: setup.expiry || 'LIVE',
+                        strike: parseFloat(r.strike),
+                        opt_type: r.type || setup.option_type || 'CE',
+                        price: parseFloat(r.entry_limit || r.current_price || 25),
+                        iv: 16.0
+                    });
+                }
+            } else {
+                // Primary leg only (default)
+                stratName = `${setup.strategy_name || 'Intraday Momentum DSP'} (${setup.action})`;
+                stratSource = setup.strategy_id || "INTRADAY_MOMENTUM_DSP";
+
+                legs.push({
+                    id: 'MT_PRI_' + Date.now(),
+                    action: 'BUY',
+                    lots: 1,
+                    expiry: setup.expiry || 'LIVE',
+                    strike: parseFloat(setup.strike),
+                    opt_type: setup.option_type || 'CE',
+                    price: parseFloat(setup.entry_limit || 100),
+                    iv: parseFloat(setup.iv || 15.0)
+                });
+            }
+
+            // 3. Set Strategy Identity
+            StrategyBuilder.setStrategyName(stratName, stratSource);
+
+            // 4. Inject legs into basket
+            legs.forEach(function (leg) {
+                StrategyBuilder.addLegDirect(leg);
+            });
+
+            // 5. Trigger Payoff Analysis
+            StrategyBuilder.triggerAnalyze();
+
+            // 6. Deploy as Paper Trade with full metadata for Live Tracker
+            const meta = {
+                source: stratSource,
+                sl_premium: primarySl,
+                target_premiums: targetPremiums,
+                trigger_context: setup.trigger_context || {}
+            };
+
+            const deployed = await StrategyBuilder.deployStrategyDirect(stratName, legs, meta);
+            if (deployed) {
+                // Hide popup minitab if open
+                var minitab = document.getElementById('fintel-buyer-minitab');
+                if (minitab) minitab.style.display = 'none';
+
+                // Toast notification
+                showToast(`🚀 '${stratName}' deployed to Strategy Studio with Live Tracking!`, 'success');
+            }
+        }, 150);
+    };
 
     document.addEventListener('DOMContentLoaded', function () {
         // Restore initial tab from URL hash or localStorage
@@ -1210,7 +1510,7 @@
                 if (savedTab && document.getElementById('tab-' + savedTab)) {
                     initialTab = savedTab;
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
         switchTab(initialTab);
         setTimeout(function () {
@@ -1259,12 +1559,12 @@
     try {
         var savedMode = localStorage.getItem('fintel_chain_mode');
         if (savedMode) window._currentChainMode = savedMode;
-    } catch (e) {}
+    } catch (e) { }
 
     window.setChainMode = function (mode) {
         if (!mode) mode = 'all';
         window._currentChainMode = mode;
-        try { localStorage.setItem('fintel_chain_mode', mode); } catch (e) {}
+        try { localStorage.setItem('fintel_chain_mode', mode); } catch (e) { }
 
         var table = document.getElementById('master-chain-table');
         if (!table) return;
@@ -1301,7 +1601,7 @@
     };
 
     // Auto-initialize view mode on load
-    setTimeout(function() {
+    setTimeout(function () {
         if (typeof window.setChainMode === 'function') {
             window.setChainMode(window._currentChainMode || 'all');
         }

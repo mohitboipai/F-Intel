@@ -50,7 +50,7 @@ def _calc_greeks(S: float, K: float, T: float, iv: float, opt_type: str,
 class PortfolioManager:
     def __init__(self, filepath=PORTFOLIO_FILE):
         self.filepath = filepath
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.data = {"active": [], "history": []}
         self.load()
 
@@ -108,7 +108,8 @@ class PortfolioManager:
             return 100000.0
 
     def deploy(self, strategy_name, legs, spot, source='MANUAL',
-               sl_premium=None, target_premiums=None, greeks_at_entry=None):
+               sl_premium=None, target_premiums=None, greeks_at_entry=None,
+               trigger_context=None):
         pos = {
             "id": str(uuid.uuid4()),
             "name": strategy_name or "Custom Strategy",
@@ -120,6 +121,7 @@ class PortfolioManager:
             "sl_premium": float(sl_premium) if sl_premium is not None else None,
             "target_premiums": [float(t) for t in target_premiums] if target_premiums else [],
             "greeks_at_entry": greeks_at_entry or {},
+            "trigger_context": trigger_context or {},
             "sl_hit": False,
             "target_1_hit": False,
             "target_2_hit": False
@@ -263,3 +265,27 @@ class PortfolioManager:
         self.data["history"].append(pos)
         self.save()
         return pos
+
+    def update_sl(self, pos_id, new_sl):
+        with self._lock:
+            for pos in self.data["active"]:
+                if pos["id"] == pos_id:
+                    pos["sl_premium"] = float(new_sl)
+                    self.save()
+                    return pos
+            return None
+
+    def mark_target_hit(self, pos_id, target_index=1, trail_sl=None):
+        with self._lock:
+            for pos in self.data["active"]:
+                if pos["id"] == pos_id:
+                    if target_index == 1:
+                        pos["target_1_hit"] = True
+                    elif target_index == 2:
+                        pos["target_2_hit"] = True
+                    if trail_sl is not None:
+                        pos["sl_premium"] = float(trail_sl)
+                    self.save()
+                    return pos
+            return None
+

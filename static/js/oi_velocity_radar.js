@@ -581,7 +581,7 @@
 
                 html += '<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:rgba(15,23,42,0.6);border:1px solid ' + (isStraddle ? 'rgba(192,132,252,0.35)' : 'rgba(255,255,255,0.06)') + ';border-radius:4px;font-family:\'JetBrains Mono\',monospace;font-size:11px;">' +
                     '<div style="display:flex;align-items:center;gap:8px;">' +
-                        '<span style="font-weight:900;color:' + badgeBorder + ';background:' + badgeBg + ';border:1px solid ' + badgeBorder + ';padding:1px 6px;border-radius:3px;font-size:9px;letter-spacing:0.5px;">' + (isStraddle ? '⚡ ' + h.type : h.type) + '</span>' +
+                        '<span style="font-weight:900;color:' + badgeBorder + ';background:' + badgeBg + ';border:1px solid ' + badgeBorder + ';padding:1px 6px;border-radius:3px;font-size:9px;letter-spacing:0.5px;">' + h.type + '</span>' +
                         '<span style="font-weight:800;color:#f8fafc;">' + optLabel + '</span>' +
                     '</div>' +
                     '<div style="display:flex;align-items:center;gap:6px;">' +
@@ -674,7 +674,7 @@
                 ceHover.push(
                     '<b>Strike ' + s.strike + ' CALL</b><br>' +
                     'Shift: ' + ceSign + ceDelta.toLocaleString() + ' contracts (' + ceLots + ', ' + cePct + ')<br>' +
-                    'Base OI ➔ Curr OI: ' + ceBase + ' ➔ ' + ceCurr + '<br>' +
+                    'Base OI → Curr OI: ' + ceBase + ' → ' + ceCurr + '<br>' +
                     'Velocity: ' + (ceVel >= 0 ? '+' : '') + ceVel.toLocaleString() + ' / min<br>' +
                     'Flow: ' + ceFlowStr + '<br>' +
                     'Signal: <i>' + (s.signal || 'BALANCED') + '</i>'
@@ -716,7 +716,7 @@
                 peHover.push(
                     '<b>Strike ' + s.strike + ' PUT</b><br>' +
                     'Shift: ' + peSign + peDelta.toLocaleString() + ' contracts (' + peLots + ', ' + pePct + ')<br>' +
-                    'Base OI ➔ Curr OI: ' + peBase + ' ➔ ' + peCurr + '<br>' +
+                    'Base OI → Curr OI: ' + peBase + ' → ' + peCurr + '<br>' +
                     'Velocity: ' + (peVel >= 0 ? '+' : '') + peVel.toLocaleString() + ' / min<br>' +
                     'Flow: ' + peFlowStr + '<br>' +
                     'Signal: <i>' + (s.signal || 'BALANCED') + '</i>'
@@ -861,7 +861,7 @@
             annotations.push({
                 x: 0,
                 y: spot,
-                text: '🎯 LIVE SPOT: ' + spot.toFixed(1),
+                text: 'LIVE SPOT: ' + spot.toFixed(1),
                 showarrow: false,
                 font: { color: '#ffd54f', size: 11, family: 'JetBrains Mono, monospace', weight: 'bold' },
                 bgcolor: 'rgba(18, 22, 46, 0.92)',

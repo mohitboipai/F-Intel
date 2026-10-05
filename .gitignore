@@ -7,14 +7,56 @@ __pycache__/
 .venv/
 venv/
 ENV/
+env/
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
 
 # Data and Cache
 historical_data/
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 *.log
 
-# Auth tokens (never commit these)
+# Generated option cache and large datasets
+data/options_1min/
+data/bhavcopy/*.csv
+
+# DuckDB database and runtime output files
+*.duckdb
+*.duckdb.wal
+data/*.duckdb
+data/*.duckdb.wal
+data/fintel_history.duckdb*
+data/gex_moves_1yr.csv
+data/radar_1yr_trades.csv
+
+# Auth tokens and secrets (never commit these)
 access_token.txt
+*token*.txt
+*_token.txt
+tokens/
+.env
+.env.*
+*.pem
+*.key
+*.cert
+credentials.json
+client_secret*.json
 .tunnel_url
 tunnel_url.txt
 
@@ -46,6 +88,7 @@ logs/
 dist/
 build/
 *.spec
+*.egg-info/
 
 # Cloudflare tunnel binary (large binary, not source)
 cloudflared.exe
@@ -57,15 +100,12 @@ alerts.jsonl
 check_fragment.py
 quick_check.log
 diagnose.py
-calculations/__init__.py
 
 # Builder App Data
 portfolio.json
 wizard_history.json
 strategy_builder.html
 
-# F-Intel deployment secrets
-.env
 # Market config (deployment-specific: lot size, rate assumptions — DO NOT commit)
 fintel_config.json
 *.pyc
@@ -84,14 +124,8 @@ fyersApi.log
 fyersDataSocket.log
 fyersRequests.log
 
-# Pytest cache
+# Pytest and coverage cache
 .pytest_cache/
-
-# DuckDB database and runtime output files
-*.duckdb
-*.duckdb.wal
-data/*.duckdb
-data/*.duckdb.wal
-data/fintel_history.duckdb*
-data/gex_moves_1yr.csv
-data/radar_1yr_trades.csv
+.coverage
+.coverage.*
+htmlcov/

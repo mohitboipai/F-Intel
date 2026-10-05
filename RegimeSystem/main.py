@@ -10,8 +10,11 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from RegimeSystem.model.train import prepare_dataset, SEQ_LEN, MODEL_PATH
 
+import subprocess
+
 def clear_console():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    subprocess.run('cls' if os.name == 'nt' else 'clear', shell=False,
+                   check=False, capture_output=True)
 
 def predict_live_loop():
     print("=== NIFTY Volatility Regime Predictor (Live Dashboard) ===")
@@ -47,27 +50,36 @@ def predict_live_loop():
             # Take the last available sequence (Most recent market state)
             last_sequence = X[-1].reshape(1, SEQ_LEN, -1)
             
-            # Predict
-            prob = model.predict(last_sequence, verbose=0)[0][0]
-            
-            # Strategy Logic
-            regime = "Neutral"
+            # Predict — model is 3-class softmax: [P(LOW_VOL), P(NORMAL), P(EXPANSION)]
+            probs = model.predict(last_sequence, verbose=0)[0]
+            p_low_vol   = float(probs[0])   # Class 0: LOW_VOL  (max IV next 5d < 10%)
+            p_normal    = float(probs[1])   # Class 1: NORMAL   (10% ≤ max IV < 15%)
+            p_expansion = float(probs[2])   # Class 2: EXPANSION (max IV ≥ 15%)
+            pred_class  = int(probs.argmax())
+
+            # Strategy Logic — keyed on P(EXPANSION) as the vol-risk signal
+            regime   = "Neutral"
             strategy = "Calendars / Balanced"
-            
-            if prob < 0.30:
-                regime = "Short Volatility"
+
+            if p_expansion < 0.30 and p_low_vol > 0.40:
+                regime   = "Short Volatility"
                 strategy = "Sell Strangles / Iron Condors"
-            elif prob > 0.55:
-                regime = "Long Gamma"
+            elif p_expansion > 0.55:
+                regime   = "Long Gamma"
                 strategy = "Buy Straddles / Backspreads"
-            
+
+            class_labels = ["LOW_VOL", "NORMAL", "EXPANSION"]
+
             # Dashboard Display
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             clear_console()
             print("==================================================")
             print(f"   NIFTY REGIME PREDICTOR (LSTM) | {timestamp}")
             print("==================================================")
-            print(f"Probability of high Volatility: {prob:.4f} ({prob*100:.1f}%)")
+            print(f"  P(LOW_VOL)   : {p_low_vol:.4f}  ({p_low_vol*100:.1f}%)")
+            print(f"  P(NORMAL)    : {p_normal:.4f}  ({p_normal*100:.1f}%)")
+            print(f"  P(EXPANSION) : {p_expansion:.4f}  ({p_expansion*100:.1f}%)")
+            print(f"  Predicted    : {class_labels[pred_class]}")
             print("--------------------------------------------------")
             print(f"REGIME   : [{regime.upper()}]")
             print(f"STRATEGY : {strategy}")

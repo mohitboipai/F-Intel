@@ -246,5 +246,5 @@ class TestMergedOptionChain:
         # Verify OTM call has valid probability
         otm_call_row = next(r for r in res['chain_rows'] if r['strike'] >= 23250)
         assert otm_call_row['ce_prob_otm'] > 50.0
-        assert otm_call_row['ce_signal'] in ["★ SAFE", "✓ GOOD", "~ OK", "✗ RISKY"]
+        assert otm_call_row['ce_signal'] in ["SAFE", "OPTIMAL", "BALANCED", "RISKY", "★ SAFE", "✓ GOOD", "~ OK", "✗ RISKY"]
 

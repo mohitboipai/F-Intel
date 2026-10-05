@@ -147,7 +147,7 @@
             });
             annotations.push({
                 xref: 'paper', x: 0.85, yref: 'y', y: t2,
-                text: `🎯 100-PT TARGET: ${t2}`,
+                text: `TARGET (100-PT): ${t2}`,
                 showarrow: false,
                 font: { family: 'JetBrains Mono, monospace', size: 10, color: '#00e676' },
                 bgcolor: 'rgba(0, 230, 118, 0.2)'
@@ -248,7 +248,7 @@
                 r1Alert.style.borderColor = '#ff0055';
                 r1Alert.style.background = 'rgba(255, 0, 85, 0.12)';
                 r1Alert.innerHTML = `
-                    <span style="color:#ff3366; font-weight:700;">⚠ PIN UNWIND CASCADE ACTIVE:</span>
+                    <span style="color:#ff3366; font-weight:700;"><span class="legend-dot dot-call"></span> PIN UNWIND CASCADE ACTIVE:</span>
                     Spot broke out of the ${pin.strike} corridor (${pin.dist_pts > 0 ? '+' : ''}${pin.dist_pts} pts).
                     Dealer gamma faded. Downside cascade forecast targeting next major strike: 
                     <strong style="color:#fff;">${pin.cascade_next_strike || 23200} Put Wall</strong>.
@@ -257,14 +257,14 @@
                 r1Alert.style.borderColor = '#ffd54f';
                 r1Alert.style.background = 'rgba(255, 213, 79, 0.12)';
                 r1Alert.innerHTML = `
-                    <span style="color:#ffd54f; font-weight:700;">⚠ UNPINNING IMMINENT:</span>
+                    <span style="color:#ffd54f; font-weight:700;"><span class="legend-dot dot-yellow"></span> UNPINNING IMMINENT:</span>
                     Dealer gamma decayed from peak. Magnetic lock loosening. Watch for breakout cascade.
                 `;
             } else {
                 r1Alert.style.borderColor = 'rgba(0, 229, 255, 0.25)';
                 r1Alert.style.background = 'rgba(0, 229, 255, 0.05)';
                 r1Alert.innerHTML = `
-                    <span style="color:#00e5ff; font-weight:700;">🔒 ACTIVE MAGNETIC PIN:</span>
+                    <span style="color:#00e5ff; font-weight:700;"><span class="legend-dot dot-cyan"></span> ACTIVE MAGNETIC PIN:</span>
                     ${pin.status_desc} Price has maintained session high inside this corridor for <strong>${pin.duration_str}</strong>.
                 `;
             }
@@ -377,7 +377,7 @@
                 <div class="${rowCls}">
                     <div class="ge-strike-lbl">
                         ${s.strike}
-                        ${isPin ? '<span class="wall-badge-pain">★ PIN</span>' : ''}
+                        ${isPin ? '<span class="wall-badge-pain">PIN</span>' : ''}
                         ${isNearSpot ? '<span class="wall-badge-atm">● ATM</span>' : ''}
                     </div>
                     <div class="ge-bar-track">

@@ -218,6 +218,12 @@ class OiVelocityEngine:
                 sorted_strikes = atm_strikes
 
         strikes_data = []
+        active_prices = active_snap.get('price_map', {})
+        base_prices = baseline.get('price_map', {})
+        spot_active = float(active_snap.get('spot', spot) or spot or 0.0)
+        spot_base = float(baseline.get('spot', spot) or spot or 0.0)
+        spot_delta = spot_active - spot_base
+
         total_ce_vel = 0
         total_pe_vel = 0
         total_net_vel = 0
@@ -245,27 +251,74 @@ class OiVelocityEngine:
 
             ce_vel = int(round(ce_delta / elapsed_min))
             pe_vel = int(round(pe_delta / elapsed_min))
-            net_vel = pe_vel - ce_vel  # PE building (+) or CE unwinding (+) = bullish
+
+            # Price delta resolution (via direct quote or spot drift proxy)
+            ce_p_now = active_prices.get(ce_key, None)
+            ce_p_base = base_prices.get(ce_key, None)
+            if ce_p_now is not None and ce_p_base is not None and ce_p_base > 0:
+                ce_p_delta = ce_p_now - ce_p_base
+            else:
+                ce_p_delta = spot_delta  # Positive if spot rose, negative if spot fell
+
+            pe_p_now = active_prices.get(pe_key, None)
+            pe_p_base = base_prices.get(pe_key, None)
+            if pe_p_now is not None and pe_p_base is not None and pe_p_base > 0:
+                pe_p_delta = pe_p_now - pe_p_base
+            else:
+                pe_p_delta = -spot_delta # Positive if spot fell, negative if spot rose
+
+            # 4-Quadrant Institutional Flow Attribution
+            if ce_delta > 0:
+                ce_flow = "CALL_LONG_BUILDUP" if ce_p_delta > 0 else "CALL_WRITING"
+            elif ce_delta < 0:
+                ce_flow = "CALL_SHORT_COVERING" if ce_p_delta > 0 else "CALL_LONG_UNWINDING"
+            else:
+                ce_flow = "BALANCED"
+
+            if pe_delta > 0:
+                pe_flow = "PUT_LONG_BUILDUP" if pe_p_delta > 0 else "PUT_WRITING"
+            elif pe_delta < 0:
+                pe_flow = "PUT_SHORT_COVERING" if pe_p_delta > 0 else "PUT_LONG_UNWINDING"
+            else:
+                pe_flow = "BALANCED"
+
+            # Directional force:
+            # Bullish: Call Long Buildup, Call Short Covering, Put Writing (support), Put Long Unwinding
+            # Bearish: Call Writing (resistance), Call Long Unwinding, Put Long Buildup (panic buying), Put Short Covering
+            ce_force = ce_vel if (ce_flow in ("CALL_LONG_BUILDUP", "CALL_SHORT_COVERING")) else -ce_vel
+            pe_force = pe_vel if (pe_flow in ("PUT_WRITING", "PUT_LONG_UNWINDING")) else -pe_vel
+
+            # Flow-aware net velocity (Positive = Bullish, Negative = Bearish)
+            institutional_net_vel = round(ce_force + pe_force)
+            net_vel = institutional_net_vel
             net_delta = pe_delta - ce_delta
 
             total_ce_vel += ce_vel
             total_pe_vel += pe_vel
-            total_net_vel += net_vel
+            total_net_vel += institutional_net_vel
             total_ce_delta += ce_delta
             total_pe_delta += pe_delta
 
             # Flow Signal Classification
             signal = "BALANCED"
-            if ce_delta > 20000 and pe_delta > 20000:
-                signal = "STRADDLE_BUILDING"
-            elif ce_delta > 25000:
-                signal = "CALL_WRITING_SURGE"
-            elif pe_delta > 25000:
+            if pe_delta > 20000 and pe_p_delta > 0:
+                signal = "PUT_BUYING_PANIC"
+            elif pe_delta > 20000 and pe_p_delta <= 0:
                 signal = "PUT_WRITING_SURGE"
-            elif ce_delta < -15000:
+            elif ce_delta > 20000 and ce_p_delta > 0:
+                signal = "CALL_BUYING_BREAKOUT"
+            elif ce_delta > 20000 and ce_p_delta <= 0:
+                signal = "CALL_WRITING_SURGE"
+            elif ce_delta < -15000 and ce_p_delta > 0:
                 signal = "CALL_SHORT_COVERING"
-            elif pe_delta < -15000:
-                signal = "PUT_CAPITULATION"
+            elif ce_delta < -15000 and ce_p_delta <= 0:
+                signal = "CALL_LONG_LIQUIDATION"
+            elif pe_delta < -15000 and pe_p_delta > 0:
+                signal = "PUT_PANIC_COVERING"
+            elif pe_delta < -15000 and pe_p_delta <= 0:
+                signal = "PUT_UNWINDING_RELIEF"
+            elif ce_delta > 15000 and pe_delta > 15000:
+                signal = "STRADDLE_BUILDING"
 
             strikes_data.append({
                 'strike': st,
@@ -288,6 +341,8 @@ class OiVelocityEngine:
                 'put_vel': pe_vel,
                 'net_vel': net_vel,
                 'signal': signal,
+                'call_flow': ce_flow,
+                'put_flow': pe_flow,
                 # Flags for coloring
                 'call_bar_len': abs(ce_delta),
                 'call_vel_bar_len': abs(ce_vel),
