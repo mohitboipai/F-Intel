@@ -655,7 +655,7 @@
                 var parser = new DOMParser();
                 var doc = parser.parseFromString(html, 'text/html');
 
-                var tabNames = ['chain', 'regime', 'mm', 'theta', 'iv', 'builder'];
+                var tabNames = ['chain', 'regime', 'mm', 'theta', 'iv', 'builder', 'positions'];
                 tabNames.forEach(function (t) {
                     try {
                         var frag = doc.getElementById('frag-' + t);
@@ -681,7 +681,7 @@
                         }
 
                         // Preserved fallback for other tabs
-                        if (t === 'iv' || t === 'builder') {
+                        if (t === 'iv' || t === 'builder' || t === 'positions') {
                             // Client-side terminals: do NOT overwrite mounted interactive DOM with static shell
                             if (!dest.firstElementChild || dest.children.length === 0) {
                                 dest.innerHTML = frag.innerHTML;

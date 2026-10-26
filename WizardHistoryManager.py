@@ -23,6 +23,9 @@ class WizardHistoryManager:
                 self.data = {"date": None, "recommendations": []}
 
     def save(self):
+        parent = os.path.dirname(self.filepath)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(self.filepath, "w") as f:
             json.dump(self.data, f, indent=4)
 
@@ -53,3 +56,29 @@ class WizardHistoryManager:
     def get_today_history(self):
         self.check_reset()
         return self.data["recommendations"]
+
+
+import threading
+_wizard_instances: Dict[str, "WizardHistoryManager"] = {}
+_wizard_lock = threading.Lock()
+
+
+def get_user_wizard_manager(user_id: str = "default") -> "WizardHistoryManager":
+    """
+    Returns an isolated WizardHistoryManager instance for the given user_id.
+    Persists data in data/users/<user_id>/wizard_history.json.
+    Preserves default root wizard_history.json if user_id is 'default'.
+    """
+    import re
+    safe_user = re.sub(r'[^a-zA-Z0-9_@.-]', '_', (user_id or "default").strip()) or "default"
+    with _wizard_lock:
+        if safe_user not in _wizard_instances:
+            if safe_user == "default" and os.path.exists(WIZARD_HISTORY_FILE):
+                filepath = WIZARD_HISTORY_FILE
+            else:
+                user_dir = os.path.join("data", "users", safe_user)
+                os.makedirs(user_dir, exist_ok=True)
+                filepath = os.path.join(user_dir, "wizard_history.json")
+            _wizard_instances[safe_user] = WizardHistoryManager(filepath=filepath)
+        return _wizard_instances[safe_user]
+

@@ -170,19 +170,22 @@ class IntradayBacktestEngine:
             if len(df_spot) < 15:
                 continue
 
-            timestamps = df_spot['timestamp_str'].values
-            spots = df_spot['price'].values
+            timestamps = np.asarray(df_spot['timestamp_str'].values)
+            spots = np.asarray(df_spot['price'].values, dtype=float)
 
             # In-memory fast dictionary: (timestamp_str, strike, opt_type) -> price
-            lookup = {}
-            for r in df_day.itertuples():
-                lookup[(r.timestamp_str, float(r.strike), str(r.opt_type))] = float(r.price)
+            lookup = {
+                (str(getattr(r, 'timestamp_str')), float(getattr(r, 'strike')), str(getattr(r, 'opt_type'))): float(getattr(r, 'price'))
+                for r in df_day.itertuples()
+            }
 
             # Rolling indicators
             ema9 = pd.Series(spots).ewm(span=9, adjust=False).mean().values
+            # Note: intraday_chain.db has no volume column, so this is a
+            # price-only running average (not a true VWAP).
             cum_pv = np.cumsum(spots)
             cum_v = np.arange(1, len(spots) + 1)
-            vwap = cum_pv / cum_v
+            rolling_sma = cum_pv / cum_v  # price running average used as VWAP proxy
 
             active_trade: Optional[Dict[str, Any]] = None
             last_exit_direction = None
@@ -193,7 +196,7 @@ class IntradayBacktestEngine:
                 time_part = t_str[-8:]
                 s = spots[i]
                 e = ema9[i]
-                v = vwap[i]
+                v = rolling_sma[i]
 
                 # Compute DSP
                 window = spots[max(0, i - 40):i + 1]
@@ -336,7 +339,9 @@ class IntradayBacktestEngine:
                         continue
 
                 # No active trade: Check for entries
-                if time_part < '09:25:00' or time_part > '15:00:00':
+                # Entry permitted from 09:40 (matches OptionBuyerEngine MORNING_EXPANSION window start)
+                # and closes at 15:00 to avoid SESSION_CLOSE theta trap
+                if time_part < '09:40:00' or time_part > '15:00:00':
                     continue
 
                 prev_spots = spots[:i]
@@ -520,13 +525,13 @@ class IntradayBacktestEngine:
         dd = peak - cum_pnl
         max_dd = float(dd.max()) if not dd.empty else 0.0
 
-        pnl_series = df_t['lot_pnl'].values
+        pnl_series = np.asarray(df_t['lot_pnl'], dtype=float)
         sharpe = round((np.mean(pnl_series) / np.std(pnl_series)) * np.sqrt(252), 2) if len(pnl_series) > 1 and np.std(pnl_series) > 0 else 0.0
 
         # Capital Compounding statistics
         final_capital = round(current_capital, 2)
         total_roi_pct = round(((final_capital - initial_capital) / initial_capital) * 100.0, 2) if initial_capital > 0 else 0.0
-        cap_series = df_t['capital_after'].values
+        cap_series = np.asarray(df_t['capital_after'], dtype=float)
         cap_peaks = np.maximum.accumulate(cap_series) if len(cap_series) else np.array([initial_capital])
         cap_dd = cap_peaks - cap_series if len(cap_series) else np.array([0.0])
         max_dd_val = float(np.max(cap_dd)) if len(cap_dd) else 0.0

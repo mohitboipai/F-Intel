@@ -38,7 +38,7 @@ class LiveTradeTracker:
         spot: float,
         gate_result: Optional[Any] = None,
         dsp_signals: Optional[Dict[str, Any]] = None,
-        live_chain: Optional[Dict[str, Dict[float, float]]] = None
+        live_chain: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Evaluate a single active position against live telemetry.
@@ -74,11 +74,25 @@ class LiveTradeTracker:
         lots = int(primary_leg.get("lots", 1))
         entry_price = float(primary_leg.get("price", primary_leg.get("entry_price", 0.0)))
 
-        # Resolve live price
-        live_price = entry_price
-        if live_chain and opt_type in live_chain and strike in live_chain[opt_type]:
-            live_price = float(live_chain[opt_type][strike])
-        elif "live_price" in primary_leg:
+        # Resolve live price with flexible key matching (float, int, string, composite tuples)
+        def _get_chain_price(sub_chain, opt_t, s_val, fallback_p):
+            if not sub_chain:
+                return fallback_p
+            clean_t = "CE" if str(opt_t).strip().upper() in ("CE", "CALL") else "PE"
+            # 1. Check composite tuple keys
+            for key in ((s_val, clean_t), (int(round(s_val)), clean_t), (float(s_val), clean_t)):
+                if key in sub_chain and float(sub_chain[key]) > 0:
+                    return float(sub_chain[key])
+            # 2. Check nested dictionary
+            bucket = sub_chain.get(clean_t)
+            if isinstance(bucket, dict):
+                for key in (s_val, float(s_val), int(round(s_val)), str(int(round(s_val))), str(s_val), f"{s_val:.1f}"):
+                    if key in bucket and float(bucket[key]) > 0:
+                        return float(bucket[key])
+            return fallback_p
+
+        live_price = _get_chain_price(live_chain, opt_type, strike, entry_price)
+        if live_price == entry_price and "live_price" in primary_leg:
             live_price = float(primary_leg["live_price"])
 
         # P&L calculation
@@ -98,10 +112,8 @@ class LiveTradeTracker:
             e_act = extra_leg.get("action", "BUY").upper()
             e_lots = int(extra_leg.get("lots", 1))
             e_entry = float(extra_leg.get("price", extra_leg.get("entry_price", 0.0)))
-            e_live = e_entry
-            if live_chain and e_type in live_chain and e_strike in live_chain[e_type]:
-                e_live = float(live_chain[e_type][e_strike])
-            elif "live_price" in extra_leg:
+            e_live = _get_chain_price(live_chain, e_type, e_strike, e_entry)
+            if e_live == e_entry and "live_price" in extra_leg:
                 e_live = float(extra_leg["live_price"])
             e_diff = (e_live - e_entry) if e_act == "BUY" else (e_entry - e_live)
             total_pnl += e_diff * e_lots * self.lot_size
@@ -164,13 +176,18 @@ class LiveTradeTracker:
                 dsp_reversing = True
 
         # ── 5. Phase Classification ──────────────────────────────────────────
-        # Priority order: T1 Hit -> SL Breached -> Near T1 -> Near SL -> Gate Closed -> DSP Reversal -> Trending -> Stalling
+        # Priority order: T2 Hit -> T1 Hit -> SL Breached -> Near T1 -> Near SL -> Gate Closed -> DSP Reversal -> Trending -> Stalling
         phase = "DEVELOPING"
         badge_color = "#00e5ff"
         status_level = "INFO"
         guidance = ""
 
-        if action == "BUY" and live_price >= t1:
+        if action == "BUY" and live_price >= t2:
+            phase = "T2_HIT"
+            badge_color = "#ffd54f"
+            status_level = "SUCCESS"
+            guidance = f"🚀 TARGET 2 RUNNER HIT at ₹{live_price:.1f}! Target 2 (+65-70%) achieved. Close full runner or trail stop tightly to Target 1 (₹{t1:.1f})."
+        elif action == "BUY" and live_price >= t1:
             phase = "T1_HIT"
             badge_color = "#00e676"
             status_level = "SUCCESS"
@@ -196,10 +213,16 @@ class LiveTradeTracker:
             status_level = "WARNING"
             guidance = f"🔴 Microstructure Gate flipped to BLOCKED ({gate_regime}). Dealer hedging has turned adverse ({gate_reason}). Protect open gains."
         elif dsp_reversing:
-            phase = "DSP_REVERSAL"
-            badge_color = "#ff3366"
-            status_level = "WARNING"
-            guidance = f"🔴 DSP Signal Reversed (Slope: {dsp_slope:+.4f}, Trigger: {dsp_trigger}). Cycle momentum is exhausting. Consider trailing SL tightly or exiting."
+            if pnl_pct <= 0:
+                phase = "MOMENTUM_INVALIDATED"
+                badge_color = "#d50000"
+                status_level = "DANGER"
+                guidance = f"🚨 MOMENTUM INVALIDATED (Slope: {dsp_slope:+.4f}, Trigger: {dsp_trigger}). Fast market structure has failed. CUT IMMEDIATELY at small loss ({pnl_pct:+.1f}%) to prevent full stop-loss!"
+            else:
+                phase = "MOMENTUM_EXHAUSTION"
+                badge_color = "#ff9100"
+                status_level = "WARNING"
+                guidance = f"⚠️ Momentum Exhaustion detected with open profit ({pnl_pct:+.1f}%). Cycle momentum is rolling over. Lock profits or trail stop to breakeven immediately."
         elif dsp_supports and pnl_pct > 0:
             phase = "TRENDING"
             badge_color = "#00e676"

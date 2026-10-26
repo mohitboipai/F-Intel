@@ -231,6 +231,41 @@ class SharedDataCache:
         """
         return list(self._candle_ring)[-n:]
 
+    def get_momentum_data(self) -> dict:
+        """
+        Return intraday momentum and VWAP context derived from 1-min candles.
+        Computes VWAP as sum(typical_price * volume) / sum(volume).
+        """
+        candles = list(self._candle_ring)
+        spot_ref = float(self._spot or 0.0)
+        if not candles:
+            return {'vwap': spot_ref, 'status': 'NEUTRAL', 'volume': 0}
+        total_pv = 0.0
+        total_vol = 0.0
+        for c in candles:
+            # c: [ts, open, high, low, close, volume]
+            if len(c) >= 6:
+                h, l, cl, vol = float(c[2]), float(c[3]), float(c[4]), float(c[5])
+                tp = (h + l + cl) / 3.0
+                total_pv += tp * vol
+                total_vol += vol
+        vwap = (total_pv / total_vol) if total_vol > 0 else (float(candles[-1][4]) if len(candles[-1]) >= 5 else spot_ref)
+        if vwap <= 0:
+            vwap = spot_ref
+        status = 'NEUTRAL'
+        if candles and len(candles[-1]) >= 5:
+            last_c = float(candles[-1][4])
+            if last_c > vwap:
+                status = 'LONG'
+            elif last_c < vwap:
+                status = 'SHORT'
+        return {
+            'vwap': round(vwap, 2),
+            'status': status,
+            'total_volume': int(total_vol),
+            'candle_count': len(candles)
+        }
+
     # ─────────────────────────────────────────────────────────────────
     # SPOT
     # ─────────────────────────────────────────────────────────────────

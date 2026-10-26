@@ -59,6 +59,10 @@ if getattr(sys, "frozen", False):
 else:
     PROJECT_ROOT = pathlib.Path(__file__).parent.resolve()
 
+os.chdir(PROJECT_ROOT)
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 PYTHON_EXE: pathlib.Path = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -196,8 +200,14 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
     except Exception:
         pass
 
-    near = _prompt_date("Near Expiry (weekly,  YYYY-MM-DD)", default=def_near)
-    far  = _prompt_date("Far  Expiry (monthly, YYYY-MM-DD)", default=def_far)
+    near_env = os.getenv("NEAR_EXPIRY", "").strip()
+    far_env  = os.getenv("FAR_EXPIRY", "").strip()
+    if near_env and far_env:
+        near, far = near_env, far_env
+        print(_dim(f"  Loaded expiries from environment variables (headless VPS mode)."))
+    else:
+        near = _prompt_date("Near Expiry (weekly,  YYYY-MM-DD)", default=def_near)
+        far  = _prompt_date("Far  Expiry (monthly, YYYY-MM-DD)", default=def_far)
 
     print()
     print(_green(f"  ✓ Expiries set — Near: {near}  Far: {far}"))
@@ -219,10 +229,11 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# STEP 3 — DATASERVER
+# STEP 2.5 — FYERS MARKET AUTHENTICATION
 # ──────────────────────────────────────────────────────────────────────────────
 
 import socket
+import urllib.request
 
 def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
     try:
@@ -233,13 +244,95 @@ def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
+def _free_port(port: int, launcher_log) -> None:
+    """If port is occupied by an orphaned process, terminate it to ensure clean binding."""
+    if not _is_port_in_use(port):
+        return
+    launcher_log.warning(f"Port {port} is occupied. Cleaning up orphaned process...")
+    print(_bright_yellow(f"  ⚠ Port {port} is active. Terminating orphaned process..."))
+    try:
+        if os.name == "nt":
+            out = subprocess.check_output(f'netstat -ano | findstr :{port}', shell=True, text=True, errors='replace')
+            pids = set()
+            for line in out.strip().splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 5 and "LISTENING" in parts[3].upper() and parts[1].endswith(f":{port}"):
+                    try:
+                        pids.add(int(parts[4]))
+                    except ValueError:
+                        pass
+            current_pid = os.getpid()
+            for pid in pids:
+                if pid != current_pid and pid > 0:
+                    launcher_log.info(f"Terminating orphaned process PID={pid} holding port {port}")
+                    subprocess.run(f"taskkill /F /PID {pid}", shell=True, capture_output=True)
+            time.sleep(1)
+        else:
+            subprocess.run(f"fuser -k {port}/tcp", shell=True, capture_output=True)
+            time.sleep(1)
+    except Exception as e:
+        launcher_log.error(f"Error freeing port {port}: {e}")
+
+
+def _step_auth(launcher_log) -> bool:
+    """Validate or perform Fyers OAuth authentication BEFORE launching child processes."""
+    print()
+    print(_white("─── Fyers Market Authentication ───"))
+
+    _free_port(3000, launcher_log)
+
+    try:
+        from fyers_auth_manager import is_token_valid, get_fyers_instance
+        print(_dim("  Checking Fyers API access token..."))
+        if is_token_valid():
+            print(_green("  ✓ Fyers access token is active and valid."))
+            launcher_log.info("Fyers token is active and valid.")
+            return True
+
+        print(_bright_yellow("  ⚠ Fyers token is expired or missing."))
+        print(_yellow("  Launching browser for daily Fyers OAuth authentication..."))
+        print(_dim("  Complete login in your browser; token will be captured automatically."))
+
+        fyers = get_fyers_instance(force_new=True)
+        if fyers:
+            print(_green("  ✓ Fyers authentication successful! Token saved."))
+            launcher_log.info("Fyers authenticated successfully via OAuth.")
+            return True
+        else:
+            print(_red("  ✗ Fyers authentication was not completed."))
+            launcher_log.error("Fyers authentication failed.")
+            return False
+    except Exception as e:
+        print(_red(f"  ✗ Error during Fyers authentication: {e}"))
+        launcher_log.error(f"Fyers authentication exception: {e}")
+        return False
+
+
+def _wait_for_dataserver(timeout: int = 15) -> bool:
+    """Wait for DataHub to respond on /status."""
+    start_t = time.time()
+    while time.time() - start_t < timeout:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8082/status", headers={"User-Agent": "FIntelLauncher"})
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# STEP 3 — DATASERVER
+# ──────────────────────────────────────────────────────────────────────────────
+
 def _step3_dataserver(launcher_log) -> subprocess.Popen:
     print()
     print(_yellow("  [1/2] Starting DataHub (DataServer.py)..."))
 
     if _is_port_in_use(8082):
-        print(_bright_yellow("  ⚠ Port 8082 is already active (DataHub may already be running)."))
-        launcher_log.warning("Port 8082 in use before launch.")
+        _free_port(8082, launcher_log)
 
     ds = _popen("DataServer.py")
     _start_stream_thread(ds, "DataServer")
@@ -247,8 +340,11 @@ def _step3_dataserver(launcher_log) -> subprocess.Popen:
     print(_green(f"  ✓ DataHub launched (PID: {ds.pid})"))
     launcher_log.info(f"DataServer launched PID={ds.pid}")
 
-    print(_dim("  Waiting 4 s for Fyers WebSocket to initialize..."))
-    time.sleep(4)
+    print(_dim("  Waiting for DataHub to initialize and start streaming..."))
+    if _wait_for_dataserver(15):
+        print(_green("  ✓ DataHub online and streaming on http://127.0.0.1:8082/"))
+    else:
+        print(_dim("  DataHub initializing in background..."))
 
     return ds
 
@@ -263,6 +359,9 @@ def _step4_analyzer(launcher_log) -> subprocess.Popen:
     print(_dim("  " + "─" * 55))
     print(_green("  ✓ Expiries synchronized automatically from fintel_session.json"))
     print()
+
+    if _is_port_in_use(8081):
+        _free_port(8081, launcher_log)
 
     va = subprocess.Popen(
         [str(PYTHON_EXE), "VolatilityAnalyzer.py"],
@@ -288,7 +387,11 @@ def _step5_monitor(ds_proc_ref: list, va_proc: subprocess.Popen, launcher_log) -
         time.sleep(5)
 
         # ── VolatilityAnalyzer exit → clean shutdown ──────────────────────────
-        if va_proc.poll() is not None:
+        code = va_proc.poll()
+        if code is not None:
+            if code != 0:
+                launcher_log.warning(f"VolatilityAnalyzer exited with code {code}")
+                print(_red(f"\n  ✗ Volatility Analyzer terminated (exit code {code})."))
             # Signal the main thread to proceed to shutdown
             _shutdown_event.set()
             break
@@ -319,13 +422,16 @@ def _terminate_proc(proc: subprocess.Popen, label: str, launcher_log) -> None:
     if proc is None or proc.poll() is not None:
         return
     try:
-        proc.terminate()
-        proc.wait(timeout=3)
+        if os.name == "nt":
+            subprocess.run(f"taskkill /F /T /PID {proc.pid}", shell=True, capture_output=True)
+        else:
+            proc.terminate()
+            proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
         launcher_log.warning(f"{label} did not terminate in 3 s — killing.")
         proc.kill()
-    except OSError:
-        pass
+    except Exception as e:
+        launcher_log.warning(f"Error terminating {label}: {e}")
 
 
 def _step6_shutdown(ds_proc_ref: list, launcher_log) -> None:
@@ -371,8 +477,18 @@ def main() -> None:
     # Step 1 — splash
     launcher_log = _step1_splash(session_ts)
 
+    # Initial port cleanup for platform ports
+    for p in (3000, 8081, 8082):
+        if _is_port_in_use(p):
+            _free_port(p, launcher_log)
+
     # Step 2 — expiry input
     _step2_expiry(launcher_log)
+
+    # Step 2.5 — Fyers Authentication
+    if not _step_auth(launcher_log):
+        print(_red("\n  Aborting startup: Fyers authentication is required to stream live market data."))
+        sys.exit(1)
 
     # Step 3 — DataServer
     ds_proc = _step3_dataserver(launcher_log)
@@ -389,8 +505,12 @@ def main() -> None:
     )
     monitor_thread.start()
 
-    # Wait until VolatilityAnalyzer exits (signalled by monitor thread)
-    _shutdown_event.wait()
+    try:
+        # Wait until VolatilityAnalyzer exits (signalled by monitor thread)
+        _shutdown_event.wait()
+    except KeyboardInterrupt:
+        print("\n  Shutdown requested by user (Ctrl+C).")
+        launcher_log.info("Shutdown requested via KeyboardInterrupt.")
 
     # Step 6 — Graceful shutdown
     _step6_shutdown(ds_proc_ref, launcher_log)

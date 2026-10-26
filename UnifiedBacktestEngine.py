@@ -114,8 +114,8 @@ class UnifiedBacktestEngine:
         lookup: Dict[Tuple[str, float, str], float] = {}
         lookup_meta: Dict[Tuple[str, float, str], Tuple[float, float, str]] = {}
         for r in df.itertuples():
-            k = (str(r.timestamp_str), float(r.strike), str(r.opt_type))
-            lookup[k] = float(r.price)
+            k = (str(getattr(r, 'timestamp_str')), float(getattr(r, 'strike')), str(getattr(r, 'opt_type')))
+            lookup[k] = float(getattr(r, 'price'))
             lookup_meta[k] = (
                 float(getattr(r, 'iv', 0.0) or 0.0),
                 float(getattr(r, 'delta', 0.0) or 0.0),
@@ -185,9 +185,32 @@ class UnifiedBacktestEngine:
         eff_t1 = float(custom_t1_pct) if custom_t1_pct is not None else t1_pct
         eff_t2 = float(custom_t2_pct) if custom_t2_pct is not None else t2_pct
 
+        is_buyer_20k = strat_upper in ('OPTION_BUYER_20K', 'BUYER_20K', 'SMALL_CAP_BUYER', 'OPTION_BUYER_SMALL_CAP')
+        if is_buyer_20k:
+            if custom_sl_pct is None and sl_pct == 0.30:
+                eff_sl = 0.10
+            if custom_t1_pct is None and t1_pct == 0.50:
+                eff_t1 = 0.22
+            if custom_t2_pct is None and t2_pct == 1.40:
+                eff_t2 = 0.55
+            book_pct_t1 = 0.60
+            if initial_capital == 100_000.0:
+                initial_capital = 20_000.0
+            current_capital = float(initial_capital)
+            lots = 1
+            sizing_mode = "FIXED_LOTS"
+        elif strat_upper in ('DAILY_MOMENTUM_BUYER', 'INTRADAY_MOMENTUM_DSP', 'MOMENTUM_DSP'):
+            if custom_sl_pct is None and sl_pct == 0.30:
+                eff_sl = 0.15
+            if custom_t1_pct is None and t1_pct == 0.50:
+                eff_t1 = 0.25
+            if custom_t2_pct is None and t2_pct == 1.40:
+                eff_t2 = 0.60
+
         sizing_mode_upper = (sizing_mode or "MAX_CAPITAL").upper()
         is_max_capital = sizing_mode_upper in ('MAX_CAPITAL', 'ALL_CAPITAL', 'COMPOUNDING')
         current_capital = float(initial_capital if initial_capital and initial_capital > 0 else 100_000.0)
+        peak_capital = float(current_capital)
 
         book_pct = max(0.01, min(1.0, float(book_pct_t1 if book_pct_t1 is not None else 0.50)))
         lock_pct = float(lock_profit_pct if lock_profit_pct is not None else 0.15)
@@ -201,7 +224,7 @@ class UnifiedBacktestEngine:
         active_straddle: Optional[Dict[str, Any]] = None
 
         def _close_trade(tr: Dict[str, Any], exit_time: str, exit_price: float, exit_reason: str):
-            nonlocal current_capital
+            nonlocal current_capital, peak_capital
             tr['exit_time'] = exit_time
             tr['exit_price'] = round(exit_price, 2)
             tr['exit_reason'] = exit_reason
@@ -210,6 +233,7 @@ class UnifiedBacktestEngine:
             t_lots = tr.get('lots', lots)
             trade_pnl = round(pts * (t_lots * self.lot_size), 2)
             current_capital = round(current_capital + trade_pnl, 2)
+            peak_capital = max(peak_capital, current_capital)
             tr['points'] = pts
             tr['lot_pnl'] = trade_pnl
             tr['capital_after'] = current_capital
@@ -224,6 +248,9 @@ class UnifiedBacktestEngine:
         timestamps: np.ndarray = np.array([])
 
         for day_idx, dt in enumerate(run_dates):
+            daily_losses = 0
+            last_exit_dir = None
+            last_exit_idx = -999
             loaded = self.load_day(dt)
             if loaded is None:
                 continue
@@ -237,8 +264,8 @@ class UnifiedBacktestEngine:
             if len(df_spot) < 20:
                 continue
 
-            timestamps = df_spot['timestamp_str'].values
-            spots = df_spot['price'].values
+            timestamps = np.asarray(df_spot['timestamp_str'].values)
+            spots = np.asarray(df_spot['price'].values, dtype=float)
             n_bars = len(spots)
 
             # Rolling indicators for intraday triggers
@@ -339,6 +366,25 @@ class UnifiedBacktestEngine:
                     entry_p = float(active_trade.get('entry_price', 0.0))
 
                     if curr_p is not None:
+                        # Track peak price
+                        peak_p = float(active_trade.get('peak_price', entry_p))
+                        if curr_p > peak_p:
+                            peak_p = curr_p
+                            active_trade['peak_price'] = peak_p
+
+                        # Breakeven lock for 20K Small Capital Strategy (+10% gain -> SL = Entry + 1%)
+                        if is_buyer_20k and not active_trade.get('be_locked') and curr_p >= entry_p * 1.10:
+                            active_trade['be_locked'] = True
+                            active_trade['sl_price'] = max(curr_sl, round(entry_p * 1.01, 2))
+                            curr_sl = active_trade['sl_price']
+
+                        # High-Water Mark Trailing (Once reached +16%, protect 88% of peak)
+                        if is_buyer_20k and peak_p >= entry_p * 1.16:
+                            trail_floor = max(round(entry_p * 1.08, 2), round(peak_p * 0.88, 2))
+                            if trail_floor > curr_sl:
+                                active_trade['sl_price'] = trail_floor
+                                curr_sl = trail_floor
+
                         # Target 2 Hit
                         if (tgt_mode in ('BOTH', 'T2_ONLY')) and curr_p >= t2_thresh:
                             t2_lbl = round(eff_t2 * 100)
@@ -367,8 +413,11 @@ class UnifiedBacktestEngine:
                             else:
                                 active_trade['t1_hit'] = True
                                 active_trade['t1_exit_price'] = curr_p
-                                active_trade['peak_price'] = curr_p
-                                if trail_mode in ('BREAKEVEN', 'CONVEXITY_MAXIMIZER'):
+                                active_trade['peak_price'] = max(peak_p, curr_p)
+                                if is_buyer_20k:
+                                    active_trade['sl_price'] = max(curr_sl, round(entry_p * 1.10, 2))
+                                    curr_sl = active_trade['sl_price']
+                                elif trail_mode in ('BREAKEVEN', 'CONVEXITY_MAXIMIZER'):
                                     active_trade['sl_price'] = max(curr_sl, entry_p)
                                 elif trail_mode == 'LOCK_PROFIT':
                                     active_trade['sl_price'] = max(curr_sl, round(entry_p * (1.0 + lock_pct), 2))
@@ -377,33 +426,87 @@ class UnifiedBacktestEngine:
                                     active_trade['sl_price'] = max(curr_sl, round(curr_p - dist, 2))
 
                         # Dynamic Trailing from Peak
-                        if active_trade.get('t1_hit') and trail_mode == 'DYNAMIC':
-                            peak = active_trade.get('peak_price', curr_p)
-                            if curr_p > peak:
-                                active_trade['peak_price'] = curr_p
-                                dist = entry_p * eff_sl
-                                n_sl = round(curr_p - dist, 2)
+                        if active_trade.get('t1_hit'):
+                            if is_buyer_20k or trail_mode == 'DYNAMIC':
+                                n_sl = round(peak_p * 0.90, 2)
                                 if n_sl > curr_sl:
                                     active_trade['sl_price'] = n_sl
                                     curr_sl = n_sl
 
-                        # Stop Loss Trigger
+                        # Stop Loss / Trailing Stop Trigger
                         if curr_p <= curr_sl:
                             if active_trade.get('t1_hit'):
                                 t1_b = active_trade.get('t1_exit_price', t1_thresh)
                                 f_ex = round(book_pct * t1_b + (1.0 - book_pct) * curr_p, 2)
-                                f_rsn = f"T1_LOCKED_BREAKEVEN ({int(book_pct*100)}% Booked)" if curr_sl >= entry_p else f"T1_PARTIAL_SL ({int(book_pct*100)}% Booked)"
+                                f_rsn = f"T1_LOCKED_TRAIL ({int(book_pct*100)}% Booked)" if curr_sl >= entry_p else f"T1_PARTIAL_SL ({int(book_pct*100)}% Booked)"
+                            elif is_buyer_20k and active_trade.get('be_locked'):
+                                f_ex = curr_p
+                                f_rsn = 'BE_LOCKED_EXIT' if curr_sl >= entry_p else 'TRAIL_EXIT'
                             else:
                                 f_ex = curr_p
                                 f_rsn = 'STOP_LOSS'
+                                daily_losses += 1
                             _close_trade(active_trade, t_str, f_ex, f_rsn)
                             last_exit_dir = otype
                             last_exit_idx = i
                             active_trade = None
                             continue
 
-                        # Momentum Reversal
-                        if (trail_mode in ('MOMENTUM_REVERSAL',) or (trail_mode != 'FIXED' and active_trade.get('t1_hit'))) and i >= 40:
+                        # ── SMART CUT: Momentum Invalidation & Stalling ──
+                        bars_held = i - active_trade.get('entry_bar_idx', i)
+                        is_mom_buyer = is_buyer_20k or strat_upper in ('DAILY_MOMENTUM_BUYER', 'INTRADAY_MOMENTUM_DSP', 'MOMENTUM_DSP')
+                        if is_mom_buyer and bars_held >= 3 and i >= 40:
+                            window_s = spots[max(0, i - 40):i + 1]
+                            dsp_m = MasterSignalEngine.evaluate_dsp_signals(window_s)
+                            slp = float(dsp_m.get('ss_slope', 0.0))
+                            cog_v = float(dsp_m.get('current_cog', 0.0))
+                            cog_sig = float(dsp_m.get('current_cog_signal', 0.0))
+
+                            is_inv_ce = (otype == 'CE' and s < e and (slp <= -0.06 or (slp < 0.08 and cog_v < cog_sig - 0.2)))
+                            is_inv_pe = (otype == 'PE' and s > e and (slp >= 0.06 or (slp > -0.08 and cog_v > cog_sig + 0.2)))
+
+                            if is_inv_ce or is_inv_pe:
+                                ex_p = curr_p
+                                if active_trade.get('t1_hit'):
+                                    t1_b = active_trade.get('t1_exit_price', t1_thresh)
+                                    f_ex = round(book_pct * t1_b + (1.0 - book_pct) * ex_p, 2)
+                                    f_rsn = "MOMENTUM_INVALIDATED (T1 Locked)"
+                                else:
+                                    f_ex = ex_p
+                                    f_rsn = "MOMENTUM_INVALIDATED"
+                                    if f_ex < entry_p:
+                                        daily_losses += 1
+                                _close_trade(active_trade, t_str, f_ex, f_rsn)
+                                last_exit_dir = otype
+                                last_exit_idx = i
+                                active_trade = None
+                                continue
+
+                            # Stalling exit: held >= 8 bars, peak gain < 5%, slope decayed to neutral (exclude 20k buyer which has 20m time stop)
+                            if not is_buyer_20k and bars_held >= 8 and not active_trade.get('be_locked') and peak_p < entry_p * 1.05 and abs(slp) < 0.08:
+                                ex_p = curr_p
+                                if ex_p < entry_p:
+                                    daily_losses += 1
+                                _close_trade(active_trade, t_str, ex_p, "MOMENTUM_STALLED (8m)")
+                                last_exit_dir = otype
+                                last_exit_idx = i
+                                active_trade = None
+                                continue
+
+                        # Time Stop for 20K Small Capital Strategy (20 mins maximum hold)
+                        if is_buyer_20k:
+                            if bars_held >= 20 and not active_trade.get('t1_hit'):
+                                ex_p = curr_p if curr_p is not None else entry_p
+                                if ex_p < entry_p:
+                                    daily_losses += 1
+                                _close_trade(active_trade, t_str, ex_p, 'TIME_STOP (20m)')
+                                last_exit_dir = otype
+                                last_exit_idx = i
+                                active_trade = None
+                                continue
+
+                        # Momentum Reversal (Macro / Swing / Other Strategies)
+                        if not is_mom_buyer and (trail_mode in ('MOMENTUM_REVERSAL',) or (trail_mode != 'FIXED' and active_trade.get('t1_hit'))) and i >= 40:
                             window_s = spots[max(0, i - 40):i + 1]
                             dsp_m = MasterSignalEngine.evaluate_dsp_signals(window_s)
                             slp = float(dsp_m.get('ss_slope', 0.0))
@@ -423,7 +526,8 @@ class UnifiedBacktestEngine:
                                 continue
 
                     # End-of-Day Square Off for Intraday mode
-                    if is_intraday_mode and time_part >= '15:20:00':
+                    eod_cutoff = '15:18:00' if is_buyer_20k else '15:20:00'
+                    if is_intraday_mode and time_part >= eod_cutoff:
                         ex_p = curr_p if curr_p else active_trade['entry_price']
                         if active_trade.get('t1_hit'):
                             t1_b = active_trade.get('t1_exit_price', t1_thresh)
@@ -432,6 +536,8 @@ class UnifiedBacktestEngine:
                         else:
                             f_ex = ex_p
                             f_rsn = 'EOD_SQUAREOFF'
+                            if f_ex < entry_p:
+                                daily_losses += 1
                         _close_trade(active_trade, t_str, f_ex, f_rsn)
                         last_exit_dir = otype
                         last_exit_idx = i
@@ -572,6 +678,8 @@ class UnifiedBacktestEngine:
                 slope = float(dsp.get('ss_slope', 0.0))
 
                 signal_type = None
+                target_strike: Optional[float] = None
+                entry_price: Optional[float] = None
 
                 if strat_upper == 'AFTERNOON_GAMMA_COIL':
                     # Strict afternoon timing window: 13:15 to 14:25 IST
@@ -604,6 +712,71 @@ class UnifiedBacktestEngine:
                             elif vel_5m < 0 and s < e and slope <= -0.20 and (trig == 'LONG_PUT'):
                                 signal_type = 'PE'
 
+                elif is_buyer_20k:
+                    # Specialized 20K Small Capital Option Buyer Strategy
+                    # 1. Daily risk check
+                    if daily_losses >= 1:
+                        continue
+                    if (i - last_exit_idx) < 15:
+                        continue
+
+                    # 2. Institutional Trading Window Gate: 09:40-11:15 & 13:15-14:35
+                    is_in_window = ('09:40:00' <= time_part <= '11:15:00') or ('13:15:00' <= time_part <= '14:35:00')
+                    if not is_in_window or i < 40:
+                        continue
+
+                    # 3. Adaptive Drawdown Controller
+                    dd_from_peak = (peak_capital - current_capital) / peak_capital if peak_capital > 0 else 0.0
+                    if dd_from_peak >= 0.05:
+                        eff_slope = 0.28
+                        eff_max_risk = 260.0
+                    else:
+                        eff_slope = 0.22
+                        eff_max_risk = 340.0
+
+                    # 4. Range Breakout + EMA-9/VWAP Confluence
+                    past_15 = spots[i - 15:i]
+                    p15_max = np.max(past_15)
+                    p15_min = np.min(past_15)
+
+                    if s > p15_max and s > e and s > v and slope >= eff_slope and trig == 'LONG_CALL':
+                        signal_type = 'CE'
+                    elif s < p15_min and s < e and s < v and slope <= -eff_slope and trig == 'LONG_PUT':
+                        signal_type = 'PE'
+                    else:
+                        continue
+
+                    # 5. Strike Selection & Risk Sizing
+                    atm_base = round(s / 50.0) * 50.0
+                    cand_strikes = [atm_base + k * 50.0 for k in range(-4, 5)]
+                    cand = []
+                    for stk_k in cand_strikes:
+                        p_k = lookup.get((t_str, stk_k, signal_type))
+                        if p_k is not None and 35.0 <= p_k <= 75.0:
+                            cand.append((stk_k, p_k))
+                    if not cand:
+                        continue
+                    cand.sort(key=lambda x: abs(x[1] - 52.0))
+                    target_strike, entry_price = cand[0]
+                    if entry_price is None:
+                        continue
+
+                    # Risk limit check (Rs 280-360 risk per trade)
+                    trade_risk = entry_price * eff_sl * self.lot_size
+                    if trade_risk > eff_max_risk or (entry_price * self.lot_size > current_capital * 0.45):
+                        continue
+
+                elif strat_upper in ('DAILY_MOMENTUM_BUYER', 'DAILY_BUYER'):
+                    # Institutional Trading Window Gate: 09:40-11:15 & 13:15-14:35 (Avoid Dead Zone)
+                    is_in_window = ('09:40:00' <= time_part <= '11:15:00') or ('13:15:00' <= time_part <= '14:35:00')
+                    if is_in_window:
+                        is_ce = (s > v) and (s > e) and (slope >= 0.25) and (trig == 'LONG_CALL')
+                        is_pe = (s < v) and (s < e) and (slope <= -0.25) and (trig == 'LONG_PUT')
+                        if is_ce:
+                            signal_type = 'CE'
+                        elif is_pe:
+                            signal_type = 'PE'
+
                 else:
                     # Triggers: High Breakout, Low Breakdown, Support Bounce, Resistance Rejection
                     is_breakout = (s >= day_high_so_far - 2.0) and (s > e) and (slope >= 0.25) and (trig == 'LONG_CALL')
@@ -631,35 +804,32 @@ class UnifiedBacktestEngine:
                         continue
 
                     # Strike Selection
-                    target_strike = None
-                    entry_price = None
+                    if not is_buyer_20k:
+                        target_strike = None
+                        entry_price = None
 
-                    if is_convexity:
-                        # Full range OTM scan in sweet spot ₹15 to ₹55
-                        candidates = []
-                        for (ts_k, stk_k, otype_k), p_k in lookup.items():
-                            if ts_k == t_str and otype_k == signal_type and 15.0 <= p_k <= 55.0:
-                                if signal_type == 'CE' and stk_k >= s:
-                                    candidates.append((stk_k, p_k))
-                                elif signal_type == 'PE' and stk_k <= s:
-                                    candidates.append((stk_k, p_k))
-                        if candidates:
-                            candidates.sort(key=lambda x: abs(x[1] - 30.0))
-                            target_strike, entry_price = candidates[0]
-                        else:
-                            target_strike = (round(s / 50.0) + (1 if signal_type == 'CE' else -1)) * 50.0
-                            entry_price = lookup.get((t_str, target_strike, signal_type))
-                    elif 'ATM' in strat_upper or 'DSP' in strat_upper:
-                        target_strike = round(s / 50.0) * 50.0
-                        entry_price = lookup.get((t_str, target_strike, signal_type))
-                    elif 'OTM' in strat_upper:
-                        target_strike = (round(s / 50.0) + (1 if signal_type == 'CE' else -1)) * 50.0
-                        entry_price = lookup.get((t_str, target_strike, signal_type))
-                    else:
-                        target_strike = round(s / 50.0) * 50.0
-                        entry_price = lookup.get((t_str, target_strike, signal_type))
+                        if is_convexity:
+                            # Full range OTM scan in sweet spot ₹15 to ₹55
+                            candidates = []
+                            for (ts_k, stk_k, otype_k), p_k in lookup.items():
+                                if ts_k == t_str and otype_k == signal_type and 15.0 <= p_k <= 55.0:
+                                    if signal_type == 'CE' and stk_k >= s:
+                                        candidates.append((stk_k, p_k))
+                                    elif signal_type == 'PE' and stk_k <= s:
+                                        candidates.append((stk_k, p_k))
+                            if candidates:
+                                candidates.sort(key=lambda x: abs(x[1] - 30.0))
+                                target_strike, entry_price = candidates[0]
 
-                    if entry_price is None or entry_price <= 1.0:
+                        if entry_price is None:
+                            if is_convexity or 'OTM' in strat_upper:
+                                strike_val: float = float((round(s / 50.0) + (1 if signal_type == 'CE' else -1)) * 50.0)
+                            else:
+                                strike_val: float = float(round(s / 50.0) * 50.0)
+                            target_strike = strike_val
+                            entry_price = lookup.get((t_str, strike_val, signal_type))
+
+                    if target_strike is None or entry_price is None or entry_price <= 1.0:
                         continue
 
                     # Position Sizing: MAX_CAPITAL dynamic compounding or FIXED_LOTS
@@ -699,11 +869,14 @@ class UnifiedBacktestEngine:
                         'sl_price': round(float(entry_price * (1.0 - eff_sl)), 2),
                         't1_price': round(float(entry_price * (1.0 + eff_t1)), 2),
                         't2_price': round(float(entry_price * (1.0 + eff_t2)), 2),
-                        'lots': trade_lots,
+                        'lots': 1 if is_buyer_20k else trade_lots,
                         'capital_before': round(float(capital_before), 2),
                         'capital_deployed': round(float(capital_deployed), 2),
                         't1_hit': False,
-                        'hold_days': 1
+                        'hold_days': 1,
+                        'entry_bar_idx': i,
+                        'be_locked': False,
+                        'peak_price': float(entry_price)
                     }
                     trade_id_counter += 1
 

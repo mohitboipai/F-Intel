@@ -142,14 +142,15 @@ class GexEngine:
             df['oi'] = 0.0
 
         # Convert DTE to Years for BSM
-        T_years = np.maximum(df['dte'].values / 365.0, 1e-5)
+        dte_arr = np.asarray(df['dte'], dtype=float)
+        T_years = np.maximum(dte_arr / 365.0, 1e-5)
         
         # 2. Base Mathematical Greek Computation
         df['gamma'] = self.compute_gamma_vectorized(
             spot_price, 
-            df['strike'].values, 
+            np.asarray(df['strike'], dtype=float), 
             T_years, 
-            df['iv'].values
+            np.asarray(df['iv'], dtype=float)
         )
         
         # 3. Apply Institutional Positioning Inference
@@ -195,8 +196,8 @@ class GexEngine:
         # Local Spot-Band GEX (Within ±85 pts of Spot)
         local_band_pts = max(75.0, spot_price * 0.0075)
         local_mask = (df['strike'] >= spot_price - local_band_pts) & (df['strike'] <= spot_price + local_band_pts)
-        local_net_gex = float(df.loc[local_mask, 'gex_oi'].sum()) if local_mask.any() else net_gex
-        local_net_gex_lots = float(df.loc[local_mask, 'gex_lots_50pt'].sum()) if local_mask.any() else net_gex_lots
+        local_net_gex = float(np.asarray(df.loc[local_mask, 'gex_oi'], dtype=float).sum()) if local_mask.any() else net_gex
+        local_net_gex_lots = float(np.asarray(df.loc[local_mask, 'gex_lots_50pt'], dtype=float).sum()) if local_mask.any() else net_gex_lots
         local_regime = "LOCAL_LONG_GAMMA" if local_net_gex >= 0 else "LOCAL_SHORT_GAMMA"
 
         # Identify True Zero Gamma Level (Continuous Spot-Shift Root Finding)

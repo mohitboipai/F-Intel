@@ -15,12 +15,16 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
         except Exception:
             pass
 
+DEFAULT_TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "access_token.txt")
+_last_validated_token = None
+_last_validated_ts = 0.0
+
 class FyersAuthenticator:
-    def __init__(self, client_id, secret_id, redirect_uri, token_file="access_token.txt"):
+    def __init__(self, client_id, secret_id, redirect_uri, token_file=None):
         self.client_id = client_id
         self.secret_id = secret_id
         self.redirect_uri = redirect_uri
-        self.token_file = token_file
+        self.token_file = token_file or DEFAULT_TOKEN_FILE
         self.access_token = None
         self.auth_code = None
 
@@ -86,11 +90,14 @@ class FyersAuthenticator:
                 return # Suppress server logs
 
         # Start server and handle requests until auth_code is captured
+        class ReusableHTTPServer(HTTPServer):
+            allow_reuse_address = True
+
+        server = None
         try:
-            server = HTTPServer(('127.0.0.1', 3000), CallbackHandler)
+            server = ReusableHTTPServer(('127.0.0.1', 3000), CallbackHandler)
             while not authenticator.auth_code:
                 server.handle_request() # Blocks until request is handled
-            server.server_close()
         except Exception as e:
             print(f"Error starting local server: {e}")
             print("Please enter auth_code manually.")
@@ -98,6 +105,12 @@ class FyersAuthenticator:
                 self.auth_code = input("Enter the auth_code here: ").strip()
             except EOFError:
                 pass
+        finally:
+            if server:
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
 
         if not self.auth_code:
             print("Failed to capture auth code.")
@@ -132,6 +145,11 @@ class FyersAuthenticator:
         
         fyers = fyersModel.FyersModel(client_id=self.client_id, token=token, log_path=".")
         
+        global _last_validated_token, _last_validated_ts
+        now_ts = time.time()
+        if _last_validated_token == token and (now_ts - _last_validated_ts < 3600.0):
+            return fyers
+
         # Validate token
         print("Validating access token...")
         try:
@@ -142,7 +160,9 @@ class FyersAuthenticator:
             # If invalid, response might be {'s': 'error', 'code': -15, ...}
             
             if isinstance(response, dict) and response.get('s') == 'error':
-                if response.get('code') == -15 or "token" in response.get('message', '').lower():
+                err_code = response.get('code')
+                err_msg = str(response.get('message', '')).lower()
+                if err_code in (-15, 401, 403) or any(w in err_msg for w in ('token', 'expired', 'invalid', 'unauthorized', 'session')):
                     print("Saved token is invalid or expired. Re-authenticating...")
                     
                     # Remove invalid token file if it exists
@@ -156,9 +176,13 @@ class FyersAuthenticator:
                     
                     # Return new instance
                     fyers = fyersModel.FyersModel(client_id=self.client_id, token=token, log_path=".")
+                    _last_validated_token = token
+                    _last_validated_ts = time.time()
                     return fyers
             
             print("Token is valid.")
+            _last_validated_token = token
+            _last_validated_ts = now_ts
             return fyers
             
         except Exception as e:

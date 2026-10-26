@@ -43,7 +43,8 @@ from typing import Optional
 
 
 MEMORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "market_memory.json")
-MAX_HISTORY = 50   # Keep last 50 resolved signals
+SIGNALS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "signals_memory.json")
+MAX_HISTORY = 5000   # Retain all historical signals (up to 5000)
 
 
 class SignalMemory:
@@ -52,25 +53,89 @@ class SignalMemory:
     # INIT / LOAD / SAVE
     # ─────────────────────────────────────────────────────────────────
 
-    def __init__(self, memory_file: str = MEMORY_FILE):
+    def __init__(self, memory_file: str = MEMORY_FILE, signals_file: str = SIGNALS_FILE):
         self.memory_file = memory_file
+        self.signals_file = signals_file
         self._lock = threading.Lock()
         self._data = self._load()
+        try:
+            self._last_sig_mtime = os.path.getmtime(self.signals_file) if os.path.exists(self.signals_file) else 0.0
+        except Exception:
+            self._last_sig_mtime = 0.0
+
+    def _sync(self):
+        """Reload from disk if signals_memory.json was updated."""
+        try:
+            if os.path.exists(self.signals_file):
+                mtime = os.path.getmtime(self.signals_file)
+                if not hasattr(self, '_last_sig_mtime') or mtime > getattr(self, '_last_sig_mtime', 0.0):
+                    fresh = self._load()
+                    with self._lock:
+                        self._data["active_signals"] = fresh.get("active_signals", [])
+                        self._data["resolved_signals"] = fresh.get("resolved_signals", [])
+                        self._data["conflicts"] = fresh.get("conflicts", [])
+                        self._last_sig_mtime = mtime
+        except Exception:
+            pass
 
     def _load(self) -> dict:
+        data = self._empty_store()
+        # 1. Load context from market_memory.json if it exists
         if os.path.exists(self.memory_file):
             try:
                 with open(self.memory_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
+                    m = json.load(f)
+                    if isinstance(m, dict):
+                        data["context"] = m.get("context", data["context"])
             except Exception:
                 pass
-        return self._empty_store()
+
+        # 2. Load authoritative signals & conflicts from signals_memory.json
+        if os.path.exists(self.signals_file):
+            try:
+                with open(self.signals_file, 'r', encoding='utf-8') as f:
+                    s = json.load(f)
+                    if isinstance(s, dict):
+                        data["active_signals"] = s.get("active_signals", [])
+                        data["resolved_signals"] = s.get("resolved_signals", [])
+                        data["conflicts"] = s.get("conflicts", [])
+            except Exception:
+                pass
+        elif os.path.exists(self.memory_file):
+            # Fallback migration from legacy market_memory.json
+            try:
+                with open(self.memory_file, 'r', encoding='utf-8') as f:
+                    m = json.load(f)
+                    if isinstance(m, dict):
+                        data["active_signals"] = m.get("active_signals", [])
+                        data["resolved_signals"] = m.get("resolved_signals", [])
+                        data["conflicts"] = m.get("conflicts", [])
+            except Exception:
+                pass
+
+        return data
 
     def _save(self):
         with self._lock:
             try:
-                with open(self.memory_file, 'w', encoding='utf-8') as f:
-                    json.dump(self._data, f, indent=2, default=str)
+                # 1. Save authoritative signals and conflicts to signals_memory.json
+                sig_store = {
+                    "schema_version": 2,
+                    "last_updated": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    "active_signals": self._data.get("active_signals", []),
+                    "resolved_signals": self._data.get("resolved_signals", [])[-MAX_HISTORY:],
+                    "conflicts": self._data.get("conflicts", [])[-50:]
+                }
+                with open(self.signals_file, 'w', encoding='utf-8') as f:
+                    json.dump(sig_store, f, indent=2, default=str)
+                self._last_sig_mtime = os.path.getmtime(self.signals_file)
+
+                # 2. Also write to market_memory.json for backward compatibility
+                try:
+                    with open(self.memory_file, 'w', encoding='utf-8') as f:
+                        json.dump(self._data, f, indent=2, default=str)
+                except Exception:
+                    pass
             except Exception as e:
                 print(f"  [SignalMemory] Save error: {e}")
 
@@ -81,6 +146,7 @@ class SignalMemory:
             "schema_version": 2,
             "active_signals": [],
             "resolved_signals": [],
+            "conflicts": [],
             "context": {
                 "last_updated": None,
                 "spot": 0,
@@ -97,8 +163,199 @@ class SignalMemory:
         }
 
     # ─────────────────────────────────────────────────────────────────
-    # SIGNAL LOGGING
+    # CONFLICT MANAGEMENT & VALIDATION
     # ─────────────────────────────────────────────────────────────────
+
+    def can_emit_signal(self, candidate: dict) -> tuple[bool, str, Optional[dict]]:
+        """
+        Conflict Prevention Engine:
+        Evaluates whether a candidate signal can be emitted or if it conflicts
+        with an active signal that is currently in progress.
+
+        Rules:
+        1. Trade Type Awareness: Distinguishes OPTION_BUY vs OPTION_SELL vs SPREAD.
+        2. Directional Conflict (Buyers): If an active buyer signal exists in the OPPOSITE direction
+           (e.g., active is BUY CE, incoming is BUY PE), BLOCK the new signal
+           until the active position hits its Stop Loss or resolves.
+        3. Strike Collision (Cross-Type): If an active Option Seller is shorting strike K,
+           an Option Buyer trying to BUY that exact strike is BLOCKED due to direct thesis clash.
+        4. Option Selling Coexistence: Delta-neutral / Theta selling (Strangles, Condors)
+           can coexist with directional momentum buyers on different strikes.
+        5. Duplicate Filter: If an active signal exists in the SAME trade_type & strike/action,
+           mark as ALIGNED_UPDATE to refresh telemetry instead of duplicating trades.
+        """
+        self._sync()
+        active = self._data.get("active_signals", [])
+        cand_act = (candidate.get("action") or "").upper()
+        cand_trade_type = (candidate.get("trade_type") or ("OPTION_SELL" if "SELL" in cand_act else "OPTION_BUY")).upper()
+        cand_dir = (candidate.get("direction") or "").upper()
+        cand_strike = float(candidate.get("strike", 0.0) or 0.0)
+
+        # Disambiguate candidate direction based on trade type
+        if cand_trade_type == "OPTION_BUY":
+            if "CE" in cand_act or "CALL" in cand_act or cand_dir in ("BULLISH", "UPSIDE"):
+                cand_dir = "BULLISH"
+            elif "PE" in cand_act or "PUT" in cand_act or cand_dir in ("BEARISH", "DOWNSIDE"):
+                cand_dir = "BEARISH"
+        elif cand_trade_type in ("OPTION_SELL", "SPREAD"):
+            if "STRANGLE" in cand_act or "CONDOR" in cand_act or cand_dir == "NEUTRAL":
+                cand_dir = "NEUTRAL"
+            elif ("SELL" in cand_act and "CE" in cand_act) or "BEAR" in cand_act:
+                cand_dir = "BEARISH"
+            elif ("SELL" in cand_act and "PE" in cand_act) or "BULL" in cand_act:
+                cand_dir = "BULLISH"
+            elif not cand_dir:
+                cand_dir = "NEUTRAL"
+
+        for sig in active:
+            s = sig.get("signal", {})
+            act_act = (s.get("action") or "").upper()
+            act_trade_type = (s.get("trade_type") or ("OPTION_SELL" if "SELL" in act_act else "OPTION_BUY")).upper()
+            act_dir = (s.get("direction") or "").upper()
+            act_strike = float(s.get("strike", 0.0) or 0.0)
+
+            # Disambiguate active direction
+            if act_trade_type == "OPTION_BUY":
+                if "CE" in act_act or "CALL" in act_act or act_dir in ("BULLISH", "UPSIDE"):
+                    act_dir = "BULLISH"
+                elif "PE" in act_act or "PUT" in act_act or act_dir in ("BEARISH", "DOWNSIDE"):
+                    act_dir = "BEARISH"
+            elif act_trade_type in ("OPTION_SELL", "SPREAD"):
+                if "STRANGLE" in act_act or "CONDOR" in act_act or act_dir == "NEUTRAL":
+                    act_dir = "NEUTRAL"
+                elif ("SELL" in act_act and "CE" in act_act) or "BEAR" in act_act:
+                    act_dir = "BEARISH"
+                elif ("SELL" in act_act and "PE" in act_act) or "BULL" in act_act:
+                    act_dir = "BULLISH"
+                elif not act_dir:
+                    act_dir = "NEUTRAL"
+
+            # ── 1. Cross-Strategy Direct Strike Collision (Buyer buying what Seller is selling) ──
+            if cand_strike > 0 and act_strike > 0 and abs(cand_strike - act_strike) < 1.0:
+                if (cand_trade_type == "OPTION_BUY" and act_trade_type == "OPTION_SELL") or (cand_trade_type == "OPTION_SELL" and act_trade_type == "OPTION_BUY"):
+                    reason = (f"Strike Conflict Blocked: Candidate {cand_trade_type} ({candidate.get('action') or cand_act}) "
+                              f"clashes with active {act_trade_type} ({s.get('action') or act_act}) on exact strike {cand_strike:.0f}.")
+                    conflict_record = {
+                        "id": str(uuid.uuid4())[:8],
+                        "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        "candidate_action": candidate.get("action", cand_act),
+                        "candidate_direction": cand_dir,
+                        "candidate_trade_type": cand_trade_type,
+                        "candidate_strategy": candidate.get("strategy_id", "STRATEGY"),
+                        "blocked_by_id": sig.get("id"),
+                        "blocked_by_action": s.get("action", act_act),
+                        "blocked_by_direction": act_dir,
+                        "blocked_by_trade_type": act_trade_type,
+                        "conflict_type": "STRIKE_COLLISION",
+                        "reason": reason
+                    }
+                    conflicts = self._data.setdefault("conflicts", [])
+                    conflicts.append(conflict_record)
+                    if len(conflicts) > 50:
+                        self._data["conflicts"] = conflicts[-50:]
+                    self._save()
+                    return False, reason, sig
+
+            # ── 2. Direct Directional Conflict between Option Buyers ──
+            if cand_trade_type == "OPTION_BUY" and act_trade_type == "OPTION_BUY":
+                if (cand_dir == "BULLISH" and act_dir == "BEARISH") or (cand_dir == "BEARISH" and act_dir == "BULLISH"):
+                    reason = (f"Directional Conflict Blocked: Active {s.get('action') or act_dir} (ID: {sig.get('id')}) "
+                              f"is in progress. Opposite {candidate.get('action') or cand_dir} signal rejected to prevent conflicting positions.")
+                    conflict_record = {
+                        "id": str(uuid.uuid4())[:8],
+                        "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        "candidate_action": candidate.get("action", cand_act),
+                        "candidate_direction": cand_dir,
+                        "candidate_trade_type": cand_trade_type,
+                        "candidate_strategy": candidate.get("strategy_id", "STRATEGY"),
+                        "blocked_by_id": sig.get("id"),
+                        "blocked_by_action": s.get("action", act_act),
+                        "blocked_by_direction": act_dir,
+                        "blocked_by_trade_type": act_trade_type,
+                        "conflict_type": "DIRECTIONAL_CONTRADICTION",
+                        "reason": reason
+                    }
+                    conflicts = self._data.setdefault("conflicts", [])
+                    conflicts.append(conflict_record)
+                    if len(conflicts) > 50:
+                        self._data["conflicts"] = conflicts[-50:]
+                    self._save()
+                    return False, reason, sig
+
+            # ── 3. Duplicate / Aligned update check ──
+            if cand_act and act_act and (cand_act == act_act or (cand_trade_type == act_trade_type and cand_strike == act_strike and cand_dir == act_dir)):
+                return True, "ALIGNED_UPDATE", sig
+
+        return True, "OK", None
+
+    # ─────────────────────────────────────────────────────────────────
+    # STRATEGY SIGNAL LOGGING
+    # ─────────────────────────────────────────────────────────────────
+
+    def log_strategy_signal(self,
+                            strategy_id: str,
+                            strategy_name: str,
+                            action: str,
+                            direction: str,
+                            strike: float,
+                            option_type: str,
+                            entry_price: float,
+                            sl_premium: float,
+                            t1_premium: float,
+                            t2_premium: float,
+                            confluence_score: float = 60.0,
+                            spot: float = 0.0,
+                            expiry: str = "",
+                            metadata: Optional[dict] = None,
+                            force: bool = False,
+                            trade_type: str = "OPTION_BUY") -> tuple[Optional[str], bool, str]:
+        """
+        Registers a structured, backtested strategy signal into persistent memory
+        with full conflict prevention, trade_type classification, and state validation.
+        """
+        cand = {
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name,
+            "trade_type": trade_type.upper(),
+            "action": action,
+            "direction": direction,
+            "strike": float(strike),
+            "entry": float(entry_price)
+        }
+        if not force:
+            allowed, reason, conflict_sig = self.can_emit_signal(cand)
+            if not allowed:
+                return None, False, reason
+            if reason == "ALIGNED_UPDATE" and conflict_sig:
+                # Update existing signal in-place
+                conflict_sig["signal"]["current_price"] = float(entry_price)
+                conflict_sig["signal"]["score"] = float(confluence_score)
+                conflict_sig["timestamp"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                self._save()
+                return conflict_sig["id"], True, "Existing aligned signal updated in-place"
+
+        sig_payload = {
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name,
+            "trade_type": trade_type.upper(),
+            "action": action,
+            "direction": direction.upper(),
+            "strike": float(strike),
+            "option_type": option_type.upper(),
+            "entry": float(entry_price),
+            "entry_price": float(entry_price),
+            "current_price": float(entry_price),
+            "sl_premium": float(sl_premium),
+            "t1_premium": float(t1_premium),
+            "t2_premium": float(t2_premium),
+            "trailing_sl": float(sl_premium),
+            "score": float(confluence_score),
+            "confluence_score": float(confluence_score),
+            "status": "ACTIVE",
+            "metadata": metadata or {}
+        }
+        sig_id = self.log_signal(source=strategy_id, signal=sig_payload, spot=spot, expiry=expiry)
+        return sig_id, True, "Signal registered successfully into memory"
 
     def log_signal(self, source: str, signal: dict,
                    spot: float = 0, expiry: str = "") -> str:
@@ -117,11 +374,14 @@ class SignalMemory:
             "outcome": {
                 "resolved":       False,
                 "spot_at_exit":   None,
+                "exit_price":     None,
                 "hit_t1":         False,
                 "hit_t2":         False,
                 "hit_sl":         False,
                 "pnl_pts":        None,
-                "resolved_at":    None
+                "roi_pct":        None,
+                "resolved_at":    None,
+                "reason":         ""
             }
         }
         self._data["active_signals"].append(entry)
@@ -149,11 +409,12 @@ class SignalMemory:
 
     def resolve_signal(self, sig_id: str, outcome: dict):
         """Mark a signal as resolved with its outcome."""
-        for sig in self._data["active_signals"]:
+        for sig in list(self._data["active_signals"]):
             if sig["id"] == sig_id:
                 sig["outcome"].update(outcome)
                 sig["outcome"]["resolved"]    = True
                 sig["outcome"]["resolved_at"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                sig["signal"]["status"]       = outcome.get("status", "RESOLVED")
                 self._data["resolved_signals"].append(sig)
                 self._data["active_signals"].remove(sig)
                 # Trim history
@@ -164,7 +425,7 @@ class SignalMemory:
                     from HistoricalDataWriter import get_writer
                     s_data = sig.get("signal", {})
                     pnl = float(outcome.get("pnl_pts", 0.0) or 0.0)
-                    status = "HIT_T1" if outcome.get("hit_t1") else ("HIT_SL" if outcome.get("hit_sl") else "RESOLVED")
+                    status = "HIT_T2" if outcome.get("hit_t2") else ("HIT_T1" if outcome.get("hit_t1") else ("HIT_SL" if outcome.get("hit_sl") else "RESOLVED"))
                     get_writer().push_signal({
                         "signal_id": sig_id,
                         "source": sig.get("source", ""),
@@ -327,69 +588,243 @@ class SignalMemory:
             'vote_count': n,
         }
 
-    def check_signal_outcomes(self, current_spot: float):
+    def check_signal_outcomes(self, current_spot: float = 0, live_chain: Optional[dict] = None, spot: Optional[float] = None, **kwargs):
         """
-        Auto-resolve active signals whose SL or T1/T2 levels
-        have been crossed by the current spot price.
-        Called by each module whenever spot is refreshed.
+        Auto-evaluates active signals against live market spot & option chain prices.
+        Manages real-time lifecycle:
+        - Target 1 hit: trails Stop Loss to entry (Breakeven lock!) and keeps runner open.
+        - Target 2 hit: full profit take, resolves runner.
+        - Stop Loss hit: capital protection exit, resolves trade.
         """
+        if spot is not None and current_spot == 0:
+            current_spot = float(spot)
+        self._sync()
         to_resolve = []
-        for sig in self._data["active_signals"]:
-            s = sig["signal"]
-            spot_at_log = sig.get("spot_at_log", 0)
-            direction   = s.get("direction", "").upper()
+        with self._lock:
+            for sig in list(self._data.get("active_signals", [])):
+                s = sig.get("signal", {})
+                spot_at_log = float(sig.get("spot_at_log", 0) or 0)
+                direction = s.get("direction", "").upper()
+                raw_opt_type = str(s.get("option_type", "")).upper()
+                action_str = str(s.get("action", ""))
+                strike = float(s.get("strike", 0.0) or 0.0)
+                entry_p = float(s.get("entry_price", s.get("entry", 0.0)) or 0.0)
+                sl_p = float(s.get("trailing_sl", s.get("sl_premium", 0.0)) or 0.0)
+                t1_p = float(s.get("t1_premium", 0.0) or 0.0)
+                t2_p = float(s.get("t2_premium", 0.0) or 0.0)
 
-            sl_spot = s.get("sl_spot")
-            t1_spot = s.get("t1_spot")
-            t2_spot = s.get("t2_spot")
+                # Fallback: extract strike from action string if strike <= 0
+                import re
+                if strike <= 0 and action_str:
+                    stk_match = re.search(r'(\d{5})', action_str)
+                    if stk_match:
+                        strike = float(stk_match.group(1))
 
-            outcome = {}
+                # Normalize option type
+                is_multi_leg = raw_opt_type in ("STRANGLE", "CONDOR", "SPREAD") or "STRANGLE" in action_str or "CONDOR" in action_str
+                opt_type = "CE" if raw_opt_type in ("CE", "CALL") else ("PE" if raw_opt_type in ("PE", "PUT") else raw_opt_type)
 
-            if direction == "BULLISH":
-                if sl_spot and current_spot <= sl_spot:
+                # 1. Resolve live price for the option leg(s)
+                live_price = entry_p
+                found_live = False
+
+                if live_chain:
+                    if is_multi_leg:
+                        # Extract both CE and PE strikes for multi-leg strategies
+                        meta = s.get("metadata", {}) or {}
+                        opt_model = meta.get("strikes", {}).get("optimal") or meta.get("strikes", {}).get("safe") or {}
+                        ce_stk = float(opt_model.get("ce_strike") or s.get("ce_strike") or 0.0)
+                        pe_stk = float(opt_model.get("pe_strike") or s.get("pe_strike") or 0.0)
+
+                        if ce_stk <= 0 or pe_stk <= 0:
+                            m_ce = re.search(r'(\d{5})\s*CE', action_str, re.IGNORECASE)
+                            m_pe = re.search(r'(\d{5})\s*PE', action_str, re.IGNORECASE)
+                            if m_ce: ce_stk = float(m_ce.group(1))
+                            if m_pe: pe_stk = float(m_pe.group(1))
+
+                        ce_ltp = 0.0
+                        pe_ltp = 0.0
+                        ce_chain = live_chain.get("CE", {}) if isinstance(live_chain.get("CE"), dict) else {}
+                        for k in (ce_stk, float(ce_stk), round(ce_stk), str(round(ce_stk))):
+                            if k in ce_chain and float(ce_chain[k]) > 0:
+                                ce_ltp = float(ce_chain[k])
+                                break
+                        pe_chain = live_chain.get("PE", {}) if isinstance(live_chain.get("PE"), dict) else {}
+                        for k in (pe_stk, float(pe_stk), round(pe_stk), str(round(pe_stk))):
+                            if k in pe_chain and float(pe_chain[k]) > 0:
+                                pe_ltp = float(pe_chain[k])
+                                break
+
+                        if ce_ltp > 0 and pe_ltp > 0:
+                            live_price = round(ce_ltp + pe_ltp, 2)
+                            found_live = True
+                        elif ce_ltp > 0 or pe_ltp > 0:
+                            live_price = round(ce_ltp + pe_ltp, 2)
+                            found_live = True
+                    else:
+                        # Single-leg resolution
+                        # A. Check composite tuple keys
+                        for k in ((strike, opt_type), (round(strike), opt_type), (float(strike), opt_type)):
+                            if k in live_chain and float(live_chain[k]) > 0:
+                                live_price = float(live_chain[k])
+                                found_live = True
+                                break
+
+                        # B. Check nested dictionary
+                        if not found_live and opt_type in live_chain and isinstance(live_chain[opt_type], dict):
+                            sub_chain = live_chain[opt_type]
+                            for k in (strike, float(strike), round(strike), str(round(strike)), str(strike), f"{strike:.1f}"):
+                                if k in sub_chain and float(sub_chain[k]) > 0:
+                                    live_price = float(sub_chain[k])
+                                    found_live = True
+                                    break
+
+                # Fallback to delta approximation ONLY if live chain was completely unavailable/not provided
+                if not found_live and not live_chain and current_spot > 0 and spot_at_log > 0:
+                    spot_delta = (current_spot - spot_at_log) if direction == "BULLISH" else (spot_at_log - current_spot)
+                    approx_delta = 0.50 if opt_type == "CE" else -0.50
+                    raw_p = max(0.5, entry_p + abs(approx_delta) * spot_delta)
+                    live_price = round(round(raw_p / 0.05) * 0.05, 2)
+
+                trade_type = (s.get("trade_type") or ("OPTION_SELL" if "SELL" in s.get("action", "").upper() else "OPTION_BUY")).upper()
+                is_seller = (trade_type == "OPTION_SELL")
+
+                # PnL & ROI Calculation (Inverted for Option Sellers: decay is profit)
+                if is_seller:
+                    pnl_pts = round(entry_p - live_price, 2)
+                    roi_pct = round((pnl_pts / max(0.5, entry_p)) * 100.0, 1) if entry_p > 0 else 0.0
+                else:
+                    pnl_pts = round(live_price - entry_p, 2)
+                    roi_pct = round((pnl_pts / max(0.5, entry_p)) * 100.0, 1) if entry_p > 0 else 0.0
+
+                s["current_price"] = round(live_price, 2)
+                s["unrealized_pnl_pts"] = pnl_pts
+                s["unrealized_roi_pct"] = roi_pct
+
+                sl_spot = s.get("sl_spot")
+                t1_spot = s.get("t1_spot")
+                t2_spot = s.get("t2_spot")
+
+                # Check Stop Loss
+                if is_seller:
+                    # Seller SL: live price spikes above buyback SL premium
+                    sl_hit = (sl_p > 0 and live_price >= sl_p)
+                else:
+                    # Buyer SL: live price falls below SL premium or spot drops
+                    sl_hit = (sl_p > 0 and live_price <= sl_p) or (
+                        direction == "BULLISH" and sl_spot and current_spot <= sl_spot
+                    ) or (
+                        direction == "BEARISH" and sl_spot and current_spot >= sl_spot
+                    )
+
+                if sl_hit:
                     outcome = {
                         "hit_sl": True,
+                        "hit_t1": bool(sig.get("outcome", {}).get("hit_t1", False)),
+                        "hit_t2": False,
+                        "exit_price": round(live_price, 2),
                         "spot_at_exit": current_spot,
-                        "pnl_pts": round(current_spot - spot_at_log, 1)
+                        "pnl_pts": pnl_pts,
+                        "roi_pct": roi_pct,
+                        "status": "STOP_LOSS_HIT",
+                        "reason": f"Stop loss hit at ₹{live_price:.1f} (SL was ₹{sl_p:.1f})"
                     }
-                elif t2_spot and current_spot >= t2_spot:
-                    outcome = {
-                        "hit_t2": True, "hit_t1": True,
-                        "spot_at_exit": current_spot,
-                        "pnl_pts": round(current_spot - spot_at_log, 1)
-                    }
-                elif t1_spot and current_spot >= t1_spot:
-                    outcome = {
-                        "hit_t1": True,
-                        "spot_at_exit": current_spot,
-                        "pnl_pts": round(current_spot - spot_at_log, 1)
-                    }
+                    to_resolve.append((sig["id"], outcome))
+                    continue
 
-            elif direction == "BEARISH":
-                if sl_spot and current_spot >= sl_spot:
-                    outcome = {
-                        "hit_sl": True,
-                        "spot_at_exit": current_spot,
-                        "pnl_pts": round(spot_at_log - current_spot, 1)
-                    }
-                elif t2_spot and current_spot <= t2_spot:
-                    outcome = {
-                        "hit_t2": True, "hit_t1": True,
-                        "spot_at_exit": current_spot,
-                        "pnl_pts": round(spot_at_log - current_spot, 1)
-                    }
-                elif t1_spot and current_spot <= t1_spot:
-                    outcome = {
-                        "hit_t1": True,
-                        "spot_at_exit": current_spot,
-                        "pnl_pts": round(spot_at_log - current_spot, 1)
-                    }
+                # Check Target 2 (Runner / Max Decay Target)
+                if is_seller:
+                    # Seller T2: 80% decay harvest (live price falls below t2_p)
+                    t2_hit = (t2_p > 0 and live_price <= t2_p)
+                else:
+                    t2_hit = (t2_p > 0 and live_price >= t2_p) or (
+                        direction == "BULLISH" and t2_spot and current_spot >= t2_spot
+                    ) or (
+                        direction == "BEARISH" and t2_spot and current_spot <= t2_spot
+                    )
 
-            if outcome:
-                to_resolve.append((sig["id"], outcome))
+                if t2_hit:
+                    outcome = {
+                        "hit_t2": True,
+                        "hit_t1": True,
+                        "hit_sl": False,
+                        "exit_price": round(live_price, 2),
+                        "spot_at_exit": current_spot,
+                        "pnl_pts": pnl_pts,
+                        "roi_pct": roi_pct,
+                        "status": "TARGET_2_RUNNER_HIT",
+                        "reason": f"Target 2 reached at ₹{live_price:.1f} ({'+' if roi_pct >= 0 else ''}{roi_pct:.1f}%)"
+                    }
+                    to_resolve.append((sig["id"], outcome))
+                    continue
+
+                # Check Target 1 (Lock Partial / Trail SL to Breakeven)
+                if is_seller:
+                    # Seller T1: 50% decay harvest (live price falls below t1_p)
+                    t1_hit = (t1_p > 0 and live_price <= t1_p)
+                else:
+                    t1_hit = (t1_p > 0 and live_price >= t1_p) or (
+                        direction == "BULLISH" and t1_spot and current_spot >= t1_spot
+                    ) or (
+                        direction == "BEARISH" and t1_spot and current_spot <= t1_spot
+                    )
+
+                if t1_hit and not sig.get("outcome", {}).get("hit_t1"):
+                    sig.setdefault("outcome", {})["hit_t1"] = True
+                    # Trail SL to entry (breakeven lock!)
+                    if is_seller:
+                        s["trailing_sl"] = min(s.get("trailing_sl", sl_p), entry_p)
+                    else:
+                        s["trailing_sl"] = max(s.get("trailing_sl", sl_p), entry_p)
+                    s["status"] = "TARGET_1_HIT (SL Trailed to Breakeven)"
+                    sig["outcome"]["trailing_sl_active"] = True
 
         for sig_id, outcome in to_resolve:
             self.resolve_signal(sig_id, outcome)
+
+        self._save()
+
+    def get_conflicts(self, limit: int = 30) -> list:
+        self._sync()
+        return self._data.get("conflicts", [])[-limit:]
+
+    def get_active_signals(self) -> list:
+        self._sync()
+        return self._data.get("active_signals", [])
+
+    def get_resolved_signals(self, limit: Optional[int] = None) -> list:
+        self._sync()
+        res = self._data.get("resolved_signals", [])
+        if limit is not None and limit > 0:
+            return res[-limit:]
+        return list(res)
+
+    def get_signal_summary(self) -> dict:
+        self._sync()
+        active = self.get_active_signals()
+        resolved = self._data.get("resolved_signals", [])
+        conflicts = self._data.get("conflicts", [])
+
+        buyers = [a for a in active if (a.get("signal", {}).get("trade_type") or "OPTION_BUY").upper() == "OPTION_BUY"]
+        sellers = [a for a in active if (a.get("signal", {}).get("trade_type") or "").upper() in ("OPTION_SELL", "SPREAD")]
+
+        wins = [r for r in resolved if float(r.get("outcome", {}).get("pnl_pts", 0.0) or 0.0) > 0]
+        losses = [r for r in resolved if float(r.get("outcome", {}).get("pnl_pts", 0.0) or 0.0) <= 0]
+        tot_pts = sum(float(r.get("outcome", {}).get("pnl_pts", 0.0) or 0.0) for r in resolved)
+
+        win_rate = (len(wins) / len(resolved) * 100.0) if resolved else 0.0
+        return {
+            "active_count": len(active),
+            "active_buyers": len(buyers),
+            "active_sellers": len(sellers),
+            "resolved_count": len(resolved),
+            "win_count": len(wins),
+            "loss_count": len(losses),
+            "win_rate_pct": round(win_rate, 1),
+            "total_pnl_pts": round(tot_pts, 2),
+            "conflicts_prevented": len(conflicts),
+            "active_bias": self.get_synthesized_recommendation().get("bias", "NEUTRAL")
+        }
 
     # ─────────────────────────────────────────────────────────────────
     # CONTEXT UPDATE
@@ -416,8 +851,8 @@ class SignalMemory:
 
     def detect_clashes(self) -> list:
         """
-        Find pairs of active signals with contradictory directions.
-        Returns list of clash dicts: {sig_a, sig_b, reason, severity}
+        Find pairs of active signals with contradictory directions or strike collisions.
+        Returns list of clash dicts: {sig_a, sig_b, reason, severity, type}
         """
         active = self._data["active_signals"]
         clashes = []
@@ -426,27 +861,44 @@ class SignalMemory:
             for j in range(i + 1, len(active)):
                 a = active[i]
                 b = active[j]
-                d_a = a["signal"].get("direction", "").upper()
-                d_b = b["signal"].get("direction", "").upper()
+                s_a = a.get("signal", {})
+                s_b = b.get("signal", {})
+                d_a = s_a.get("direction", "").upper()
+                d_b = s_b.get("direction", "").upper()
+                t_a = (s_a.get("trade_type") or "OPTION_BUY").upper()
+                t_b = (s_b.get("trade_type") or "OPTION_BUY").upper()
+                stk_a = float(s_a.get("strike", 0.0) or 0.0)
+                stk_b = float(s_b.get("strike", 0.0) or 0.0)
 
-                # Direct contradiction
-                if ((d_a == "BULLISH" and d_b == "BEARISH") or
-                        (d_a == "BEARISH" and d_b == "BULLISH")):
+                # 1. Direct contradiction between directional Option Buyers
+                if t_a == "OPTION_BUY" and t_b == "OPTION_BUY":
+                    if ((d_a == "BULLISH" and d_b == "BEARISH") or
+                            (d_a == "BEARISH" and d_b == "BULLISH")):
+                        clashes.append({
+                            "sig_a":    a,
+                            "sig_b":    b,
+                            "reason":   f"{a['source']} says {d_a} ↔ {b['source']} says {d_b}",
+                            "severity": "HIGH",
+                            "type":     "DIRECTION_CLASH"
+                        })
+
+                # 2. Strike collision across Buyer vs Seller (Buyer buying what Seller is shorting)
+                if stk_a > 0 and stk_b > 0 and abs(stk_a - stk_b) < 1.0 and t_a != t_b:
                     clashes.append({
                         "sig_a":    a,
                         "sig_b":    b,
-                        "reason":   f"{a['source']} says {d_a} ↔ {b['source']} says {d_b}",
+                        "reason":   f"Strike collision on {stk_a:.0f}: {a['source']} ({t_a}) clashes with {b['source']} ({t_b})",
                         "severity": "HIGH",
-                        "type":     "DIRECTION_CLASH"
+                        "type":     "STRIKE_COLLISION"
                     })
 
-                # Gamma regime vs buyer direction clash
-                a_is_buyer = a["source"] == "OptionBuyerAdvisor"
-                b_is_buyer = b["source"] == "OptionBuyerAdvisor"
+                # 3. Gamma regime vs buyer direction clash
+                a_is_buyer = a["source"] == "OptionBuyerAdvisor" or t_a == "OPTION_BUY"
+                b_is_buyer = b["source"] == "OptionBuyerAdvisor" or t_b == "OPTION_BUY"
                 a_is_gamma = a["source"] == "GammaExplosionModel"
                 b_is_gamma = b["source"] == "GammaExplosionModel"
 
-                if a_is_gamma or b_is_gamma:
+                if (a_is_gamma and b_is_buyer) or (b_is_gamma and a_is_buyer):
                     gamma_sig  = a if a_is_gamma else b
                     other_sig  = b if a_is_gamma else a
                     expl_dir   = gamma_sig["signal"].get("explosion_direction", "")

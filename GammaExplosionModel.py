@@ -44,7 +44,11 @@ class GammaExplosionModel:
         if fyers_instance:
             self.fyers = fyers_instance
         else:
-            self.fyers = self._authenticate()
+            try:
+                from fyers_auth_manager import get_fyers_instance
+                self.fyers = get_fyers_instance()
+            except Exception:
+                self.fyers = self._authenticate()
 
         self.analytics   = OptionAnalytics()
         self.symbol      = "NSE:NIFTY50-INDEX"

@@ -249,15 +249,24 @@ def evaluate_dsp_signals(price_series: Union[pd.Series, np.ndarray, list],
     # 2. SuperSmoother
     filt = super_smoother_filter(vals, period=cutoff)
     ss_slope = float(filt[-1] - filt[-2]) if len(filt) >= 2 else 0.0
+    slope_accel = float(filt[-1] - 2 * filt[-2] + filt[-3]) if len(filt) >= 3 else 0.0
 
     # 3. Center of Gravity
     cog, cog_signal = center_of_gravity_oscillator(vals, lookback=cog_lookback)
     current_cog = float(cog[-1]) if len(cog) > 0 else 0.0
     current_signal = float(cog_signal[-1]) if len(cog_signal) > 0 else 0.0
 
-    # 4. Trigger conditions
+    # 4. Trigger conditions & Invalidation Diagnostics
     call_trigger = (ss_slope > 0) and (current_cog > current_signal)
     put_trigger = (ss_slope < 0) and (current_cog < current_signal)
+
+    # Invalidation: Early warning when momentum structure has broken against the trade
+    call_invalidation = (ss_slope <= -0.06) or (ss_slope < 0.08 and current_cog < current_signal - 0.2)
+    put_invalidation = (ss_slope >= 0.06) or (ss_slope > -0.08 and current_cog > current_signal + 0.2)
+
+    # Exhaustion: When slope decelerates sharply or COG crosses opposite while slope is still nominally positive
+    call_exhaustion = (ss_slope > 0) and (slope_accel < -0.05 or current_cog < current_signal)
+    put_exhaustion = (ss_slope < 0) and (slope_accel > 0.05 or current_cog > current_signal)
 
     if call_trigger and not put_trigger:
         trigger = 'LONG_CALL'
@@ -266,18 +275,37 @@ def evaluate_dsp_signals(price_series: Union[pd.Series, np.ndarray, list],
     else:
         trigger = 'NEUTRAL'
 
+    if ss_slope >= 0.20:
+        momentum_state = 'IGNITING_BULLISH' if slope_accel > 0 else 'SUSTAINING_BULLISH'
+    elif ss_slope <= -0.20:
+        momentum_state = 'IGNITING_BEARISH' if slope_accel < 0 else 'SUSTAINING_BEARISH'
+    elif call_invalidation:
+        momentum_state = 'BEARISH_INVALIDATED'
+    elif put_invalidation:
+        momentum_state = 'BULLISH_INVALIDATED'
+    elif call_exhaustion or put_exhaustion:
+        momentum_state = 'EXHAUSTING'
+    else:
+        momentum_state = 'NEUTRAL'
+
     return {
         'dominant_cycle': p_dom,
         'cutoff_period': cutoff,
         'supersmoother': filt,
         'ss_slope': round(ss_slope, 4),
+        'slope_accel': round(slope_accel, 4),
         'cog': cog,
         'cog_signal': cog_signal,
         'current_cog': round(current_cog, 4),
         'current_cog_signal': round(current_signal, 4),
         'trigger': trigger,
         'call_trigger': call_trigger,
-        'put_trigger': put_trigger
+        'put_trigger': put_trigger,
+        'call_invalidation': call_invalidation,
+        'put_invalidation': put_invalidation,
+        'call_exhaustion': call_exhaustion,
+        'put_exhaustion': put_exhaustion,
+        'momentum_state': momentum_state
     }
 
 

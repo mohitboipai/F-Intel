@@ -432,8 +432,12 @@ class IntradayGammaSignalEngine:
             if ohlc_df is not None and not ohlc_df.empty and len(ohlc_df) >= 10:
                 ranges  = ohlc_df["high"].tail(10) - ohlc_df["low"].tail(10)
                 adr_10d = float(ranges.mean())
-                if adr_10d > 0:
-                    adr_pct = round((today_range / adr_10d) * 100.0, 1)
+            else:
+                ref_spot = float(candles[-1][4]) if candles else 23000.0
+                adr_10d = max(ref_spot * 0.0075, 150.0)
+
+            if adr_10d > 0:
+                adr_pct = round((today_range / adr_10d) * 100.0, 1)
 
         # RSI on 5-min closes
         rsi_5min = 50.0

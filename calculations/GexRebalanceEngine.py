@@ -120,10 +120,10 @@ class GexRebalanceEngine:
 
             # Merton (1973) dividend-adjusted Greeks vectorization if missing
             if 'delta' not in df.columns or 'gamma' not in df.columns:
-                K_arr = df['strike'].values
-                iv_arr = df['iv'].values
-                T_arr = np.maximum(df['dte'].values / 365.0, 1e-5)
-                types_arr = df['type'].values
+                K_arr = np.asarray(df['strike'], dtype=float)
+                iv_arr = np.asarray(df['iv'], dtype=float)
+                T_arr = np.maximum(np.asarray(df['dte'], dtype=float) / 365.0, 1e-5)
+                types_arr = np.asarray(df['type'])
                 if 'delta' not in df.columns:
                     df['delta'] = _bsm_delta_vectorized(spot, K_arr, T_arr, self.r, self.q, iv_arr, types_arr)
                 if 'gamma' not in df.columns:
@@ -225,10 +225,10 @@ class GexRebalanceEngine:
         if sub.empty:
             sub = df.copy()
 
-        K_arr = sub['strike'].values
-        iv_arr = sub['iv'].values
-        types_arr = sub['type'].values
-        oi_arr = sub['oi'].values
+        K_arr = np.asarray(sub['strike'], dtype=float)
+        iv_arr = np.asarray(sub['iv'], dtype=float)
+        types_arr = np.asarray(sub['type'])
+        oi_arr = np.asarray(sub['oi'], dtype=float)
         dte_val = float(sub['dte'].iloc[0]) if 'dte' in sub.columns else 2.0
         T_arr = np.full_like(K_arr, max(dte_val / 365.0, 1e-5))
 

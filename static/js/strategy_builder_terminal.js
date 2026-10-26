@@ -10,6 +10,51 @@
 window.StrategyBuilder = (function () {
     'use strict';
 
+    // ── MULTI-USER WORKSPACE & FETCH INTERCEPTOR ──────────────────────────
+    (function installWorkspaceFetchInterceptor() {
+        if (window._fintel_fetch_interceptor_installed) return;
+        window._fintel_fetch_interceptor_installed = true;
+        const _origFetch = window.fetch;
+        window.fetch = function (input, init) {
+            init = init || {};
+            const headers = new Headers(init.headers || {});
+            const uid = localStorage.getItem('fintel_user_id') || 'default';
+            if (!headers.has('X-User-Id')) {
+                headers.set('X-User-Id', uid);
+            }
+            init.headers = headers;
+            return _origFetch.call(this, input, init);
+        };
+    })();
+
+    function getWorkspaceUserId() {
+        let uid = localStorage.getItem('fintel_user_id');
+        if (!uid || uid === 'null' || uid === 'undefined') {
+            uid = 'trader_' + Math.random().toString(36).substring(2, 6);
+            localStorage.setItem('fintel_user_id', uid);
+        }
+        return uid;
+    }
+
+    function updateWorkspaceUI() {
+        const el = document.getElementById('workspace-display');
+        if (el) {
+            el.innerText = getWorkspaceUserId();
+        }
+    }
+
+    window.switchWorkspacePrompt = function () {
+        const cur = getWorkspaceUserId();
+        const next = prompt("Enter your personal Workspace Alias / Desk name:\n(e.g., Alex, Desk-1, Quant-Team)", cur);
+        if (next && next.trim()) {
+            const clean = next.trim().replace(/[^a-zA-Z0-9_@.-]/g, '_');
+            localStorage.setItem('fintel_user_id', clean);
+            updateWorkspaceUI();
+            fetchPortfolio();
+            fetchWizardHistory();
+        }
+    };
+
     // State Variables
     let currentSpot = 0;
     let optionChain = [];
@@ -71,6 +116,7 @@ window.StrategyBuilder = (function () {
         }
 
         setupEventListeners();
+        updateWorkspaceUI();
         fetchChain();
         fetchPortfolio();
 

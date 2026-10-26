@@ -66,6 +66,9 @@ class PortfolioManager:
 
     def save(self):
         with self._lock:
+            parent = os.path.dirname(self.filepath)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             with open(self.filepath, "w") as f:
                 json.dump(self.data, f, indent=4)
 
@@ -149,12 +152,28 @@ class PortfolioManager:
 
             for leg in pos["legs"]:
                 opt_type = leg.get("opt_type") or leg.get("type", "CE")
+                clean_opt = "CE" if str(opt_type).strip().upper() in ("CE", "CALL") else "PE"
                 strike = float(leg.get("strike", 0))
                 entry_price = float(leg.get("price", leg.get("entry_price", 0)))
                 lots = int(leg.get("lots", 1))
-                action = leg.get("action", "BUY")
+                action = str(leg.get("action", "BUY")).upper()
                 
-                live_price = live_chain.get(opt_type, {}).get(strike, entry_price)
+                live_price = entry_price
+                found_live = False
+                if live_chain:
+                    for k in ((strike, clean_opt), (int(round(strike)), clean_opt), (float(strike), clean_opt)):
+                        if k in live_chain and float(live_chain[k]) > 0:
+                            live_price = float(live_chain[k])
+                            found_live = True
+                            break
+                    if not found_live:
+                        sub_c = live_chain.get(clean_opt, {})
+                        if isinstance(sub_c, dict):
+                            for k in (strike, float(strike), int(round(strike)), str(int(round(strike))), str(strike), f"{strike:.1f}"):
+                                if k in sub_c and float(sub_c[k]) > 0:
+                                    live_price = float(sub_c[k])
+                                    found_live = True
+                                    break
                 diff = live_price - entry_price if action == 'BUY' else entry_price - live_price
                 leg_pnl = diff * lots * lot_size
                 live_pnl += leg_pnl
@@ -249,11 +268,24 @@ class PortfolioManager:
         realized_pnl = 0.0
         for leg in pos["legs"]:
             opt_type = leg.get("opt_type") or leg.get("type", "CE")
+            clean_opt = "CE" if str(opt_type).strip().upper() in ("CE", "CALL") else "PE"
             strike = float(leg.get("strike", 0))
             entry_price = float(leg.get("price", leg.get("entry_price", 0)))
             lots = int(leg.get("lots", 1))
-            action = leg.get("action", "BUY")
-            exit_price = live_chain.get(opt_type, {}).get(strike, entry_price)
+            action = str(leg.get("action", "BUY")).upper()
+            exit_price = entry_price
+            if live_chain:
+                for k in ((strike, clean_opt), (int(round(strike)), clean_opt)):
+                    if k in live_chain and float(live_chain[k]) > 0:
+                        exit_price = float(live_chain[k])
+                        break
+                if exit_price == entry_price:
+                    sub_c = live_chain.get(clean_opt, {})
+                    if isinstance(sub_c, dict):
+                        for k in (strike, float(strike), int(round(strike)), str(int(round(strike))), str(strike), f"{strike:.1f}"):
+                            if k in sub_c and float(sub_c[k]) > 0:
+                                exit_price = float(sub_c[k])
+                                break
             diff = exit_price - entry_price if action == 'BUY' else entry_price - exit_price
             realized_pnl += diff * lots * _LOT_SIZE
             leg["exit_price"] = exit_price
@@ -288,4 +320,29 @@ class PortfolioManager:
                     self.save()
                     return pos
             return None
+
+
+_portfolio_instances: dict = {}
+_portfolio_lock = threading.Lock()
+
+
+def get_user_portfolio_manager(user_id: str = "default") -> "PortfolioManager":
+    """
+    Returns an isolated PortfolioManager instance for the given user_id.
+    Persists data in data/users/<user_id>/portfolio.json.
+    Preserves default root portfolio.json if user_id is 'default'.
+    """
+    import re
+    safe_user = re.sub(r'[^a-zA-Z0-9_@.-]', '_', (user_id or "default").strip()) or "default"
+    with _portfolio_lock:
+        if safe_user not in _portfolio_instances:
+            if safe_user == "default" and os.path.exists(PORTFOLIO_FILE):
+                filepath = PORTFOLIO_FILE
+            else:
+                user_dir = os.path.join("data", "users", safe_user)
+                os.makedirs(user_dir, exist_ok=True)
+                filepath = os.path.join(user_dir, "portfolio.json")
+            _portfolio_instances[safe_user] = PortfolioManager(filepath=filepath)
+        return _portfolio_instances[safe_user]
+
 

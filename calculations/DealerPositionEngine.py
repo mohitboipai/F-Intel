@@ -95,10 +95,10 @@ class DealerPositionEngine:
         # 2. Compute Base Greeks
         greeks_df = self.greeks_engine.calculate_all_greeks(
             S=spot_price,
-            K=df['strike'].values,
-            T_days=df['dte'].values,
-            iv=df['iv'].values,
-            option_types=df['type'].values
+            K=np.asarray(df['strike'], dtype=float),
+            T_days=np.asarray(df['dte'], dtype=float),
+            iv=np.asarray(df['iv'], dtype=float),
+            option_types=np.asarray(df['type'])
         )
         
         # Merge greeks into main df for transparency

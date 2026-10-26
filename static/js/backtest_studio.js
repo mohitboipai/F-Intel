@@ -203,6 +203,26 @@ function onStrategySelectChange() {
         setCustomSL(30);
         const slSel = document.getElementById('bt-trailing-sl-select');
         if (slSel) slSel.value = 'BREAKEVEN';
+    } else if (strat === 'DAILY_MOMENTUM_BUYER' || strat === 'DAILY_BUYER') {
+        setTargetMode('BOTH');
+        setCustomT1(30);
+        setBookT1(50);
+        setCustomT2(60);
+        setCustomSL(22);
+        const slSel = document.getElementById('bt-trailing-sl-select');
+        if (slSel) slSel.value = 'BREAKEVEN';
+    } else if (strat === 'OPTION_BUYER_20K' || strat === 'BUYER_20K') {
+        setTargetMode('BOTH');
+        setCustomT1(22);
+        setBookT1(60);
+        setCustomT2(55);
+        setCustomSL(10);
+        const slSel = document.getElementById('bt-trailing-sl-select');
+        if (slSel) slSel.value = 'BREAKEVEN';
+        const capInp = document.getElementById('bt-capital-input');
+        if (capInp) capInp.value = 20000;
+        const lotInp = document.getElementById('bt-lots-input');
+        if (lotInp) lotInp.value = 1;
     } else if (strat === 'ROCKET_OTM') {
         setTargetMode('BOTH');
         setCustomT1(50);
@@ -306,6 +326,18 @@ function updateStrategyIntelCard() {
             category: 'Macro Trend & Gamma Confluence',
             strike: 'ATM Delta ~0.50 (Macro Aligned)',
             indicators: 'Daily 20-EMA Trend Filter, Net Dealer Delta, GEX Rebalance Radar'
+        },
+        'DAILY_MOMENTUM_BUYER': {
+            name: '⚡ Daily Momentum Option Buyer (High Win Rate)',
+            category: 'Institutional Momentum & Time Window',
+            strike: 'Strict ATM (45Δ–50Δ)',
+            indicators: 'Zero-Lag DSP SuperSmoother & COG, Microstructure Gatekeeper, Session Windows (09:40–11:30 & 13:00–14:45)'
+        },
+        'OPTION_BUYER_20K': {
+            name: '🛡️ ₹20K Small-Cap Option Buyer Champion',
+            category: 'Constrained Risk / Small Capital (Single Lot)',
+            strike: 'OTM Sweet Spot (₹15–₹45) / Single Lot (65 Qty)',
+            indicators: 'DSP SuperSmoother Confluence, Second-Order Greeks (Vanna/Volga), Max 10% DD Guardrail'
         },
         'RADAR_ATM': {
             name: 'Option Buyer Radar (ATM Delta)',

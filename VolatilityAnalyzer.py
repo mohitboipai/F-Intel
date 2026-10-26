@@ -7,6 +7,10 @@ from datetime import datetime, timedelta
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 import numpy as np # Math support for arrays
+try:
+    import fintel_scipy_shim  # noqa: F401
+except ImportError:
+    pass
 from scipy.stats import norm
 
 # Add current directory to path to find local modules
@@ -255,12 +259,19 @@ class VolatilityAnalyzer:
         # 2. Fallback to direct Fyers (legacy)
         data = {"symbols": self.symbol}
         try:
+            if not self.fyers:
+                if verbose:
+                    print("  Warning: Fyers instance not available.")
+                return {'price': 0}
+
             response = self.fyers.quotes(data=data)
             
             # Auto Re-Auth if Token Expired
             if response.get('code') == -15 or "token" in response.get('message', '').lower():
                 print("Token expired during spot check. Re-authenticating...")
                 self.fyers = self._authenticate()
+                if not self.fyers:
+                    return {'price': 0}
                 response = self.fyers.quotes(data=data)  # type: ignore
             
             if response.get('s') == "ok":
@@ -429,7 +440,7 @@ class VolatilityAnalyzer:
         df_chain['dist'] = abs(df_chain['strike'] - spot)
         ce_df = df_chain[df_chain['type'] == 'CE'].copy()
         pe_df = df_chain[df_chain['type'] == 'PE'].copy()
-        atm_strike = float(df_chain.loc[int(df_chain['dist'].idxmin()), 'strike']) if len(df_chain) > 0 else spot
+        atm_strike = float(df_chain['strike'].iloc[int(df_chain['dist'].values.argmin())]) if len(df_chain) > 0 else float(spot)
 
         ce_atm = ce_df[ce_df['strike'] >= spot]
         if len(ce_atm) == 0: ce_atm = ce_df
@@ -2648,6 +2659,8 @@ class VolatilityAnalyzer:
                             <option value="INTRADAY_CONVEXITY_ROCKET">⚡ Intraday Convexity Rocket (0DTE/Tick Breakout)</option>
                             <option value="MOMENTUM_DSP">⚡ Momentum &amp; DSP Breakout (ATM / SuperSmoother)</option>
                             <option value="INTRADAY_MOMENTUM_DSP">⚡ Intraday Momentum &amp; DSP Breakout (ATM Scalp)</option>
+                            <option value="DAILY_MOMENTUM_BUYER">⚡ Daily Momentum Option Buyer (High Win Rate ATM / Microstructure)</option>
+                            <option value="OPTION_BUYER_20K">🛡️ ₹20K Small-Cap Option Buyer Champion (Tight Risk, DD &lt; 10%)</option>
                         </optgroup>
                         <optgroup label="🎯 Swing &amp; Macro Trend Radars">
                             <option value="RADAR_TREND">🎯 All-Weather Trend-Aligned Radar (Macro 20-EMA + GEX)</option>
@@ -2992,6 +3005,194 @@ class VolatilityAnalyzer:
             </thead>
             <tbody id="sb-history-body"></tbody>
         </table>
+    </div>
+</div>
+'''
+
+    _POSITIONS_TERMINAL_SHELL = '''
+<div style="display:flex; flex-direction:column; gap:16px;">
+    <!-- 1. Top KPI Summary Strip -->
+    <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e676;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">NET UNREALIZED P&amp;L</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,230,118,0.15); color:#00e676; font-family:var(--font-mono);">LIVE TICKS</span>
+            </div>
+            <div id="pos-stat-pnl" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffffff; margin:4px 0 2px 0;">₹0.00</div>
+            <div id="pos-stat-pnl-pts" class="metric-sub" style="color:#94a3b8; font-size:11px;">Zero active exposure</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e5ff;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">ACTIVE TRADES</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,229,255,0.15); color:#00e5ff; font-family:var(--font-mono);">DEPLOYED</span>
+            </div>
+            <div id="pos-stat-count" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#00e5ff; margin:4px 0 2px 0;">0 TRADES</div>
+            <div id="pos-stat-margin" class="metric-sub" style="color:#94a3b8; font-size:11px;">Margin: ₹0.00</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #ffd54f;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">STRATEGY MEMORY RADAR</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(255,213,79,0.15); color:#ffd54f; font-family:var(--font-mono);">VERIFIED</span>
+            </div>
+            <div id="pos-stat-signals" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffd54f; margin:4px 0 2px 0;">0 ACTIVE</div>
+            <div id="pos-stat-signals-sub" class="metric-sub" style="color:#94a3b8; font-size:11px;">Awaiting strategy setup</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #a855f7;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">CONFLICT SHIELD</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(168,85,247,0.15); color:#a855f7; font-family:var(--font-mono);">ACTIVE</span>
+            </div>
+            <div id="pos-stat-conflicts" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffffff; margin:4px 0 2px 0;">0 CLASHES BLOCKED</div>
+            <div id="pos-stat-conflicts-sub" class="metric-sub" style="color:#94a3b8; font-size:11px;">Directional integrity active</div>
+        </div>
+    </div>
+
+    <!-- 2. Active Positions Cockpit & Situational Guidance -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
+            <div>
+                <div style="color:#00e676; font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="m16 10-4 4-2-2"/></svg>
+                    <span>ACTIVE POSITIONS &amp; SITUATIONAL TRADE GUIDANCE</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:3px;">
+                    Live position tracking with automatic breakeven trailing, target monitoring, and AI situational guidance.
+                </div>
+            </div>
+            <button onclick="PositionsTerminal.fetchSummary()" style="background:#131722; border:1px solid #2a2e39; color:#00e5ff; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;" title="Refresh active positions">
+                ↺ REFRESH
+            </button>
+        </div>
+
+        <div style="overflow-x:auto;">
+            <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                        <th style="padding:10px;">Strategy / Source</th>
+                        <th style="padding:10px;">Instrument &amp; Strike</th>
+                        <th style="padding:10px;">Lots &amp; Qty</th>
+                        <th style="padding:10px;">Entry LTP</th>
+                        <th style="padding:10px;">Current LTP</th>
+                        <th style="padding:10px;">Net P&amp;L</th>
+                        <th style="padding:10px;">Risk / Targets</th>
+                        <th style="padding:10px;">Live Guidance</th>
+                        <th style="padding:10px; text-align:right;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="pos-table-body">
+                    <tr><td colspan="9" style="text-align:center; padding:24px; color:#868993;">Loading active positions...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- 3. Two-Column Grid: Strategy Memory Signals & Conflict Audit Log -->
+    <div style="display:grid; grid-template-columns: 1.2fr 1fr; gap:16px;">
+        <!-- Left: Backtested Strategy Signals -->
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+            <div style="margin-bottom:12px;">
+                <div style="color:#00e5ff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span>BACKTESTED STRATEGY SIGNALS (SIGNAL MEMORY)</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Emitted strictly when confluence ≥ 50 and gatekeeper is open. Persistent memory tracks outcomes.
+                </div>
+            </div>
+
+            <div style="overflow-x:auto;">
+                <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                    <thead>
+                        <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                            <th style="padding:8px 10px;">Strategy</th>
+                            <th style="padding:8px 10px;">Action</th>
+                            <th style="padding:8px 10px;">Entry</th>
+                            <th style="padding:8px 10px;">Current LTP</th>
+                            <th style="padding:8px 10px;">SL / Targets</th>
+                            <th style="padding:8px 10px;">Score</th>
+                            <th style="padding:8px 10px;">Status</th>
+                            <th style="padding:8px 10px; text-align:right;">Execute</th>
+                        </tr>
+                    </thead>
+                    <tbody id="signals-table-body">
+                        <tr><td colspan="8" style="text-align:center; padding:18px; color:#868993;">Loading signals memory...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Right: Conflict Shield Audit Log -->
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+            <div style="margin-bottom:12px;">
+                <div style="color:#ffd54f; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>CONFLICT SHIELD AUDIT LOG</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Live protection preventing contradictory signals from firing while an active position is alive.
+                </div>
+            </div>
+
+            <div style="overflow-x:auto;">
+                <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                    <thead>
+                        <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                            <th style="padding:8px 10px;">Time</th>
+                            <th style="padding:8px 10px;">Candidate</th>
+                            <th style="padding:8px 10px;">Direction</th>
+                            <th style="padding:8px 10px;">Shield Reason</th>
+                            <th style="padding:8px 10px; text-align:right;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="conflicts-table-body">
+                        <tr><td colspan="5" style="text-align:center; padding:18px; color:#868993;">Loading conflict audit...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. All Historical Signals & Resolved Audit Trail -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <div>
+                <div style="color:#ffffff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:8px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span>ALL HISTORICAL SIGNALS &amp; RESOLVED AUDIT TRAIL</span>
+                    <span id="resolved-count-badge" style="background:rgba(0,229,255,0.15); color:#00e5ff; border:1px solid rgba(0,229,255,0.3); padding:2px 8px; border-radius:4px; font-weight:800; font-size:10px; font-family:var(--font-mono);">0 HISTORICAL SIGNALS</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Full historical record of all strategy signals with exact entries, exits, realized points, and win/loss audit.
+                </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button type="button" id="btn-hist-all" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:rgba(0,229,255,0.18); color:#00e5ff; border:1px solid #00e5ff; cursor:pointer;" onclick="PositionsTerminal.filterHistorical('ALL')">ALL</button>
+                <button type="button" id="btn-hist-wins" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('WINS')">TARGETS (WINS)</button>
+                <button type="button" id="btn-hist-sl" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('SL')">STOP LOSS</button>
+            </div>
+        </div>
+
+        <div style="overflow-x:auto; max-height:480px; overflow-y:auto;">
+            <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39; position:sticky; top:0; z-index:2;">
+                        <th style="padding:8px 10px;">Resolved Time</th>
+                        <th style="padding:8px 10px;">Strategy</th>
+                        <th style="padding:8px 10px;">Setup</th>
+                        <th style="padding:8px 10px;">Entry &rarr; Exit</th>
+                        <th style="padding:8px 10px;">Realized P&amp;L</th>
+                        <th style="padding:8px 10px;">Exit Reason</th>
+                        <th style="padding:8px 10px; text-align:right;">Outcome</th>
+                    </tr>
+                </thead>
+                <tbody id="resolved-table-body">
+                    <tr><td colspan="7" style="text-align:center; padding:18px; color:#868993;">No historical signals yet.</td></tr>
+                </tbody>
+            </table>
+        </div>
     </div>
 </div>
 '''
@@ -3844,6 +4045,20 @@ class VolatilityAnalyzer:
                         df_chain = pd.DataFrame()
                     self.expiry_date = old_exp
 
+                    # ── SIGNAL MEMORY: Check outcomes and trail SL/TP against live chain ──
+                    if hasattr(self, 'memory') and self.memory and not df_chain.empty:
+                        try:
+                            _live_chain_map = {}
+                            for _, _r in df_chain.iterrows():
+                                _stk = float(_r.get('strike', 0.0) or 0.0)
+                                _typ = str(_r.get('type', '')).upper()
+                                _prc = float(_r.get('price', 0.0) or _r.get('ltp', 0.0) or 0.0)
+                                if _stk > 0 and _prc > 0:
+                                    _live_chain_map[(_stk, _typ)] = _prc
+                            self.memory.check_signal_outcomes(spot=spot, live_chain=_live_chain_map)
+                        except Exception as _chk_err:
+                            print(f"  [SignalMemory] Outcome check error: {_chk_err}")
+
                     # ── COMPUTE ALL TABS ──
                     vol_intel = _compute_vol_intelligence(spot, momentum_data if 'momentum_data' in locals() else None)
                     seller = _compute_seller_data(spot, df_chain.copy() if not df_chain.empty else df_chain)
@@ -4373,27 +4588,112 @@ class VolatilityAnalyzer:
                                             )
                                             if buyer_setup and buyer_setup.get('trade_allowed'):
                                                 now_ts = time.time()
-                                                setup_key = f"{buyer_setup.get('action')}:{buyer_setup.get('dte')}"
-                                                if setup_key != getattr(self, '_last_buyer_setup_key', '') or (now_ts - getattr(self, '_last_buyer_setup_ts', 0.0) > 600):
-                                                    from AlertDispatcher import fire as _ad_fire
-                                                    _ad_fire("OptionBuyerRadar", "CRITICAL",
-                                                             f"⚡ OPTION BUYER RADAR: {buyer_setup.get('action')}",
-                                                             f"Entry: ₹{buyer_setup.get('entry_limit')} | Target: ₹{buyer_setup.get('t1_premium')} | SL: ₹{buyer_setup.get('sl_premium')} | Regime: {_gate_regime} | DTE: {buyer_setup.get('dte'):.1f}",
-                                                             data=buyer_setup)
-                                                    self._last_buyer_setup_key = setup_key
-                                                    self._last_buyer_setup_ts = now_ts
+                                                setup_act = str(buyer_setup.get('action', ''))
+                                                setup_dir = "BULLISH" if ("CALL" in setup_act.upper() or "CE" in setup_act.upper()) else "BEARISH"
+                                                cand_atm = {
+                                                    "action": setup_act,
+                                                    "direction": setup_dir,
+                                                    "strike": float(buyer_setup.get('strike', 0.0) or 0.0),
+                                                    "entry": float(buyer_setup.get('entry_limit', 0.0) or 0.0),
+                                                    "strategy": "RADAR_ATM"
+                                                }
+                                                
+                                                _can_emit, _emit_reason, _conflict_data = (True, "OK", None)
+                                                if hasattr(self, 'memory') and self.memory:
+                                                    _can_emit, _emit_reason, _conflict_data = self.memory.can_emit_signal(cand_atm)
 
-                                                rocket_info = buyer_setup.get('otm_rocket')
-                                                if rocket_info and rocket_info.get('strike'):
-                                                    rocket_key = f"ROCKET:{rocket_info.get('strike')}:{rocket_info.get('type')}"
-                                                    if rocket_key != getattr(self, '_last_rocket_setup_key', '') or (now_ts - getattr(self, '_last_rocket_setup_ts', 0.0) > 600):
+                                                if not _can_emit:
+                                                    pass  # Blocked by Conflict Shield against active contrary position
+                                                else:
+                                                    last_b_ts = getattr(self, '_last_buyer_setup_ts', 0.0)
+                                                    last_b_dir = getattr(self, '_last_buyer_setup_dir', '')
+                                                    # Enforce 300s cooldown per strategy + directional latch against rapid CE/PE flipping
+                                                    buyer_ready = (now_ts - last_b_ts > 300.0)
+                                                    if last_b_dir and last_b_dir != setup_dir and (now_ts - last_b_ts < 300.0):
+                                                        buyer_ready = False
+
+                                                    if buyer_ready and buyer_setup.get('strike', 0) > 0:
+                                                        # Commit to SignalMemory
+                                                        if hasattr(self, 'memory') and self.memory:
+                                                            self.memory.log_strategy_signal(
+                                                                strategy_id="RADAR_ATM",
+                                                                strategy_name="Option Buyer Radar (ATM)",
+                                                                action=setup_act,
+                                                                direction=setup_dir,
+                                                                strike=float(buyer_setup.get('strike', 0.0) or 0.0),
+                                                                option_type="CE" if setup_dir == "BULLISH" else "PE",
+                                                                entry_price=float(buyer_setup.get('entry_limit', 0.0) or 0.0),
+                                                                sl_premium=float(buyer_setup.get('sl_premium', 0.0) or 0.0),
+                                                                t1_premium=float(buyer_setup.get('t1_premium', 0.0) or 0.0),
+                                                                t2_premium=float(buyer_setup.get('t2_premium', 0.0) or 0.0),
+                                                                confluence_score=float(buyer_setup.get('confluence_score', 0.0) or (verdict_data.get('confluence_score', 0.0) if verdict_data else 55.0)),
+                                                                spot=spot,
+                                                                expiry=str(near_exp or self.expiry_date or ''),
+                                                                metadata={
+                                                                    "regime": _gate_regime,
+                                                                    "dte": buyer_setup.get('dte', 0.0),
+                                                                    "gex_accel": gex_accel,
+                                                                    "gate_reason": _gate_reason
+                                                                }
+                                                            )
+
                                                         from AlertDispatcher import fire as _ad_fire
-                                                        _ad_fire("ConvexityRocket", "CRITICAL",
-                                                                 f"🚀 CONVEXITY ROCKET: {rocket_info.get('action')}",
-                                                                 f"Sweet Spot Entry: ₹{rocket_info.get('entry_limit')} | Target 1 (+50%): ₹{rocket_info.get('target_1')} | Target 2 (+130%): ₹{rocket_info.get('target_2')} | SL (-30%): ₹{rocket_info.get('stop_loss')}",
-                                                                 data=rocket_info)
-                                                        self._last_rocket_setup_key = rocket_key
-                                                        self._last_rocket_setup_ts = now_ts
+                                                        _ad_fire("OptionBuyerRadar", "CRITICAL",
+                                                                 f"⚡ OPTION BUYER RADAR: {buyer_setup.get('action')}",
+                                                                 f"Entry: ₹{buyer_setup.get('entry_limit')} | Target 1 (+22%): ₹{buyer_setup.get('t1_premium')} | SL: ₹{buyer_setup.get('sl_premium')} | Regime: {_gate_regime} | DTE: {buyer_setup.get('dte'):.1f}",
+                                                                 data=buyer_setup)
+                                                        self._last_buyer_setup_key = f"{setup_act}:{buyer_setup.get('dte')}"
+                                                        self._last_buyer_setup_ts = now_ts
+                                                        self._last_buyer_setup_dir = setup_dir
+
+                                                    rocket_info = buyer_setup.get('otm_rocket')
+                                                    if rocket_info and float(rocket_info.get('strike', 0.0) or 0.0) > 0:
+                                                        r_cand = {
+                                                            "action": str(rocket_info.get('action', '')),
+                                                            "direction": setup_dir,
+                                                            "strike": float(rocket_info.get('strike', 0.0) or 0.0),
+                                                            "entry": float(rocket_info.get('entry_limit', 0.0) or 0.0),
+                                                            "strategy": "CONVEXITY_ROCKET"
+                                                        }
+                                                        r_emit, _, _ = self.memory.can_emit_signal(r_cand) if hasattr(self, 'memory') and self.memory else (True, "OK", None)
+                                                        if r_emit:
+                                                            last_r_ts = getattr(self, '_last_rocket_setup_ts', 0.0)
+                                                            last_r_dir = getattr(self, '_last_rocket_setup_dir', '')
+                                                            rocket_ready = (now_ts - last_r_ts > 300.0)
+                                                            if last_r_dir and last_r_dir != setup_dir and (now_ts - last_r_ts < 300.0):
+                                                                rocket_ready = False
+
+                                                            if rocket_ready:
+                                                                if hasattr(self, 'memory') and self.memory:
+                                                                    self.memory.log_strategy_signal(
+                                                                        strategy_id="CONVEXITY_ROCKET",
+                                                                        strategy_name="Convexity Maximizer Rocket",
+                                                                        action=str(rocket_info.get('action', '')),
+                                                                        direction=setup_dir,
+                                                                        strike=float(rocket_info.get('strike', 0.0) or 0.0),
+                                                                        option_type=str(rocket_info.get('type', 'CE')).upper(),
+                                                                        entry_price=float(rocket_info.get('entry_limit', 0.0) or 0.0),
+                                                                        sl_premium=float(rocket_info.get('stop_loss', 0.0) or 0.0),
+                                                                        t1_premium=float(rocket_info.get('target_1', 0.0) or 0.0),
+                                                                        t2_premium=float(rocket_info.get('target_2', 0.0) or 0.0),
+                                                                        confluence_score=float(verdict_data.get('confluence_score', 65.0) if verdict_data else 65.0),
+                                                                        spot=spot,
+                                                                        expiry=str(near_exp or self.expiry_date or ''),
+                                                                        metadata={
+                                                                            "regime": _gate_regime,
+                                                                            "delta": rocket_info.get('delta', 0.0),
+                                                                            "otm_pct": rocket_info.get('otm_pct', 0.0)
+                                                                        }
+                                                                    )
+
+                                                                from AlertDispatcher import fire as _ad_fire
+                                                                _ad_fire("ConvexityRocket", "CRITICAL",
+                                                                         f"🚀 CONVEXITY ROCKET: {rocket_info.get('action')}",
+                                                                         f"Sweet Spot Entry: ₹{rocket_info.get('entry_limit')} | Target 1 (+50%): ₹{rocket_info.get('target_1')} | Target 2 (+130%): ₹{rocket_info.get('target_2')} | SL (-30%): ₹{rocket_info.get('stop_loss')}",
+                                                                         data=rocket_info)
+                                                                self._last_rocket_setup_key = f"ROCKET:{rocket_info.get('strike')}:{rocket_info.get('type')}"
+                                                                self._last_rocket_setup_ts = now_ts
+                                                                self._last_rocket_setup_dir = setup_dir
                                     elif _gate_regime == "Buffer Zone":
                                         _gate_badge_text = "🟡 GATE: LOCKED (S_flip Buffer Zone ±0.3%)"
                                         _gate_color = "#ffd54f"
@@ -5108,314 +5408,6 @@ class VolatilityAnalyzer:
                                 {gex_html}
                             </div>
                         </div>
-
-                        <!-- 5. OPTION BUYER RADAR -->
-                        <div id="gex-rebalance-card" class="card" style="margin-bottom:20px;border:1px solid #1e2438;background:#0d111e;border-radius:12px;padding:24px;box-shadow:0 4px 20px rgba(0,0,0,0.25);">
-                            <!-- Top Header: Title, Subtitle, Badges -->
-                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px;border-bottom:1px solid #1e2438;padding-bottom:16px;">
-                                <div style="display:flex;align-items:center;gap:12px;">
-                                    <div style="width:8px;height:8px;border-radius:50%;background:#38bdf8;"></div>
-                                    <div>
-                                        <div style="font-size:15px;font-weight:800;color:#f8fafc;letter-spacing:0.5px;display:flex;align-items:center;gap:10px;">
-                                            <span>Option Buyer Radar</span>
-                                            <span style="font-size:11px;color:#94a3b8;background:#171d30;border:1px solid #232b45;padding:2px 8px;border-radius:4px;font-weight:600;">Breakout Engine</span>
-                                        </div>
-                                        <div id="gr-desc" style="font-size:12px;color:#94a3b8;margin-top:4px;">
-                                            Live momentum breakout detector tracking dealer hedging pressure.
-                                        </div>
-                                    </div>
-                                </div>
-                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    <span id="gr-expected-move-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#38bdf8;border:1px solid #232b45;letter-spacing:0.3px;">
-                                        EXPECTED MOVE: --
-                                    </span>
-                                    <span id="gr-archetype-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#cbd5e1;border:1px solid #232b45;letter-spacing:0.3px;">
-                                        0DTE Breakout
-                                    </span>
-                                    <span id="gr-status-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#f59e0b;border:1px solid #232b45;letter-spacing:0.3px;">
-                                        COILING
-                                    </span>
-                                    <span id="gr-direction-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#10b981;border:1px solid #232b45;">
-                                        CALL BUY (CE)
-                                    </span>
-                                    <span id="gr-tier-badge" style="display:none;font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#cbd5e1;border:1px solid #232b45;"></span>
-                                </div>
-                            </div>
-
-                            <!-- 4 Key Reference Levels Grid (Clean, Spacious, Plain English) -->
-                            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:14px;margin-bottom:20px;">
-                                <!-- Level 1: Current Spot -->
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:0.5px;">SPOT PRICE</div>
-                                    <div id="gr-spot-val" style="font-size:24px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div id="gr-spot-sub" class="metric-sub" style="font-size:11px;color:#64748b;">Live NIFTY Index</div>
-                                </div>
-
-                                <!-- Level 2: Breakout Trigger -->
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#f59e0b;letter-spacing:0.5px;">BREAKOUT TRIGGER</div>
-                                    <div id="gr-trigger-val" style="font-size:24px;font-weight:800;color:#f59e0b;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div id="gr-trigger-sub" class="metric-sub" style="font-size:11px;color:#94a3b8;">Entry above this level</div>
-                                </div>
-
-                                <!-- Level 3: Projected Target -->
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#10b981;letter-spacing:0.5px;">PROJECTED TARGET</div>
-                                    <div id="gr-target-val" style="font-size:24px;font-weight:800;color:#10b981;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div id="gr-target-sub" class="metric-sub" style="font-size:11px;color:#94a3b8;">Dealer rebalance target</div>
-                                </div>
-
-                                <!-- Level 4: Major Resistance Ceiling -->
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#cbd5e1;letter-spacing:0.5px;">MAJOR RESISTANCE</div>
-                                    <div id="gr-fortress-val" style="font-size:24px;font-weight:800;color:#e2e8f0;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div id="gr-fortress-sub" class="metric-sub" style="font-size:11px;color:#64748b;">Key open interest ceiling</div>
-                                </div>
-                            </div>
-
-                            <!-- Runway Progress Bar (Clean & Quiet) -->
-                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:14px 18px;margin-bottom:20px;">
-                                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#94a3b8;margin-bottom:10px;">
-                                    <span style="display:flex;align-items:center;gap:8px;">
-                                        <span style="color:#f59e0b;font-weight:700;">Trigger: <span id="gr-bar-start">--</span></span>
-                                        <span style="color:#64748b;">&bull;</span>
-                                        <span style="color:#38bdf8;font-weight:700;">Runway: <span id="gr-bar-runway">-- pts</span></span>
-                                    </span>
-                                    <span style="font-weight:700;color:#38bdf8;">
-                                        Progress: <span id="gr-progress-pct" style="font-family:'JetBrains Mono',monospace;">0%</span>
-                                    </span>
-                                    <span style="color:#10b981;font-weight:700;">Target: <span id="gr-bar-target">--</span></span>
-                                </div>
-                                <div style="height:6px;background:#0b0e17;border-radius:3px;overflow:hidden;margin-bottom:8px;">
-                                    <div id="gr-progress-fill" style="width:0%;height:100%;background:#38bdf8;border-radius:3px;transition:width 0.4s ease;"></div>
-                                </div>
-                                <div style="display:flex;justify-content:space-between;font-size:11px;color:#64748b;">
-                                    <span>Trigger Level</span>
-                                    <span id="gr-fuel-indicator" style="color:#64748b;">Dealer Hedging Volume: --</span>
-                                    <span>Target Objective</span>
-                                </div>
-                            </div>
-
-                            <!-- Dual Strike Recommendation Grid (Clean, Spacious Cards) -->
-                            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px;">
-                                <!-- Option 1: Primary ATM Strike -->
-                                <div style="background:#13182b;border:1px solid #1e2438;border-radius:10px;padding:18px;">
-                                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
-                                        <div>
-                                            <span style="font-size:10px;font-weight:700;color:#38bdf8;background:#17223b;padding:3px 8px;border-radius:4px;letter-spacing:0.5px;">PRIMARY (ATM) &bull; BALANCED</span>
-                                            <div id="gr-p-strike-name" style="font-size:20px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:6px;">-- CE</div>
-                                        </div>
-                                        <div style="text-align:right;">
-                                            <div style="font-size:10px;color:#64748b;">Current Price</div>
-                                            <div id="gr-p-ltp" style="font-size:20px;font-weight:800;color:#38bdf8;font-family:'JetBrains Mono',monospace;">₹--</div>
-                                        </div>
-                                    </div>
-                                    <!-- Clean Price Levels -->
-                                    <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:8px;text-align:center;">
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#94a3b8;font-weight:600;">BUY AT</div>
-                                            <div id="gr-p-buy" style="font-size:13px;font-weight:700;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#10b981;font-weight:600;">TARGET 1</div>
-                                            <div id="gr-p-t1" style="font-size:13px;font-weight:700;color:#10b981;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-p-t1-pct" style="font-size:10px;color:#10b981;">+--%</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#38bdf8;font-weight:600;">TARGET 2</div>
-                                            <div id="gr-p-t2" style="font-size:13px;font-weight:700;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-p-t2-pct" style="font-size:10px;color:#38bdf8;">+--%</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#ef4444;font-weight:600;">STOP LOSS</div>
-                                            <div id="gr-p-sl" style="font-size:13px;font-weight:700;color:#ef4444;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-p-sl-pct" style="font-size:10px;color:#ef4444;">---%</div>
-                                        </div>
-                                    </div>
-                                    <div style="font-size:11px;color:#64748b;margin-top:12px;">
-                                        Balanced delta (~0.50) &bull; Lower time decay risk
-                                    </div>
-                                </div>
-
-                                <!-- Option 2: Momentum OTM Strike -->
-                                <div style="background:#13182b;border:1px solid #1e2438;border-radius:10px;padding:18px;">
-                                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
-                                        <div>
-                                            <span style="font-size:10px;font-weight:700;color:#cbd5e1;background:#17223b;padding:3px 8px;border-radius:4px;letter-spacing:0.5px;">MOMENTUM (OTM) &bull; HIGH LEVERAGE</span>
-                                            <div id="gr-o-strike-name" style="font-size:20px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:6px;">-- CE</div>
-                                        </div>
-                                        <div style="text-align:right;">
-                                            <div style="font-size:10px;color:#64748b;">Current Price</div>
-                                            <div id="gr-o-ltp" style="font-size:20px;font-weight:800;color:#cbd5e1;font-family:'JetBrains Mono',monospace;">₹--</div>
-                                        </div>
-                                    </div>
-                                    <!-- Clean Price Levels -->
-                                    <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:8px;text-align:center;">
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#94a3b8;font-weight:600;">BUY AT</div>
-                                            <div id="gr-o-buy" style="font-size:13px;font-weight:700;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#10b981;font-weight:600;">TARGET 1</div>
-                                            <div id="gr-o-t1" style="font-size:13px;font-weight:700;color:#10b981;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-o-t1-pct" style="font-size:10px;color:#10b981;">+--%</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#38bdf8;font-weight:600;">TARGET 2</div>
-                                            <div id="gr-o-t2" style="font-size:13px;font-weight:700;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-o-t2-pct" style="font-size:10px;color:#38bdf8;">+--%</div>
-                                        </div>
-                                        <div style="background:#0e1322;padding:8px 6px;border-radius:6px;border:1px solid #1a2035;">
-                                            <div style="font-size:10px;color:#ef4444;font-weight:600;">STOP LOSS</div>
-                                            <div id="gr-o-sl" style="font-size:13px;font-weight:700;color:#ef4444;font-family:'JetBrains Mono',monospace;margin-top:2px;">₹--</div>
-                                            <div id="gr-o-sl-pct" style="font-size:10px;color:#ef4444;">---%</div>
-                                        </div>
-                                    </div>
-                                    <div style="font-size:11px;color:#64748b;margin-top:12px;">
-                                        <span id="gr-o-status-tag" style="color:#94a3b8;">Lower premium cost &bull; Higher percentage upside on momentum</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Bottom Action Summary (Clean & Clear) -->
-                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                                <div style="display:flex;align-items:center;gap:10px;">
-                                    <span style="font-size:11px;font-weight:700;color:#f59e0b;text-transform:uppercase;letter-spacing:0.5px;">Action Plan:</span>
-                                    <span id="gr-action-text" style="font-size:13px;font-weight:600;color:#ffffff;">Monitoring Nifty for trigger proximity...</span>
-                                </div>
-                                <div style="font-size:11px;color:#64748b;" id="gr-update-ts">
-                                    Updated: --:--:--
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- 6. DYNAMIC GAMMA CASCADE & RUNAWAY RADAR -->
-                        <div id="gamma-cascade-card" class="card" style="margin-bottom:20px;border:1px solid rgba(245,158,11,0.25);background:#0d111e;border-radius:12px;padding:24px;box-shadow:0 4px 24px rgba(0,0,0,0.35);">
-                            <!-- Top Header: Title, Badges -->
-                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px;border-bottom:1px solid #1e2438;padding-bottom:16px;">
-                                <div style="display:flex;align-items:center;gap:12px;">
-                                    <div style="width:10px;height:10px;border-radius:50%;background:#f59e0b;box-shadow:0 0 10px #f59e0b;"></div>
-                                    <div>
-                                        <div style="font-size:15px;font-weight:800;color:#f8fafc;letter-spacing:0.5px;display:flex;align-items:center;gap:10px;">
-                                            <span>Dynamic Gamma Cascade &amp; Domino Runaway</span>
-                                            <span style="font-size:11px;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);padding:2px 8px;border-radius:4px;font-weight:700;">0 DTE Supercriticality</span>
-                                        </div>
-                                        <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
-                                            Simulating continuous Spot &rarr; Gamma &rarr; Dealer Rebalancing feedback loop across &plusmn;250 pts.
-                                        </div>
-                                    </div>
-                                </div>
-                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    <span id="gc-score-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#94a3b8;border:1px solid #232b45;letter-spacing:0.3px;font-family:'JetBrains Mono',monospace;">
-                                        CRITICALITY: 0/100
-                                    </span>
-                                    <span id="gc-status-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:rgba(107,114,128,0.15);color:#9ca3af;border:1px solid rgba(107,114,128,0.3);letter-spacing:0.3px;">
-                                        SUB-CRITICAL RANGE
-                                    </span>
-                                    <span id="gc-direction-badge" style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#171d30;color:#38bdf8;border:1px solid #232b45;">
-                                        NEUTRAL EXPANSION
-                                    </span>
-                                </div>
-                            </div>
-
-                            <!-- 5 Key Cascade Indicators Grid -->
-                            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:14px;margin-bottom:20px;">
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:0.5px;">LIVE SPOT</div>
-                                    <div id="gc-spot-val" style="font-size:24px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Current Anchor</div>
-                                </div>
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#10b981;letter-spacing:0.5px;">TIPPING POINT UP</div>
-                                    <div id="gc-tipping-up" style="font-size:24px;font-weight:800;color:#10b981;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Bullish Runaway Threshold</div>
-                                </div>
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#ef4444;letter-spacing:0.5px;">TIPPING POINT DOWN</div>
-                                    <div id="gc-tipping-down" style="font-size:24px;font-weight:800;color:#ef4444;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Bearish Waterfall Threshold</div>
-                                </div>
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#f59e0b;letter-spacing:0.5px;">INDUCED DRIFT MULTIPLIER</div>
-                                    <div id="gc-drift-val" style="font-size:24px;font-weight:800;color:#f59e0b;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Kyle's &lambda; Feedback Force</div>
-                                </div>
-                                <div class="metric-box" style="padding:14px 16px;background:#13182b;border:1px solid #1e2438;border-radius:8px;">
-                                    <div class="metric-label" style="font-size:11px;font-weight:700;color:#38bdf8;letter-spacing:0.5px;">HEDGING GRADIENT</div>
-                                    <div id="gc-gradient-val" style="font-size:24px;font-weight:800;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin:4px 0;">--</div>
-                                    <div class="metric-sub" style="font-size:11px;color:#64748b;">Delta Hedging Acceleration</div>
-                                </div>
-                            </div>
-
-                            <!-- Domino Strike Chain Reaction Map -->
-                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:16px 18px;margin-bottom:20px;">
-                                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-                                    <div style="font-size:12px;font-weight:800;color:#cbd5e1;letter-spacing:0.8px;display:flex;align-items:center;gap:6px;">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                                        <span>DOMINO RUNWAY &amp; EXHAUSTION WALL SEQUENCE</span>
-                                    </div>
-                                    <span style="font-size:11px;color:#64748b;">Each domino ignites dealer delta flows until hitting exhaustion</span>
-                                </div>
-                                <div id="gc-domino-container" style="display:flex;align-items:center;gap:8px;overflow-x:auto;padding-bottom:6px;">
-                                    <div style="font-size:12px;color:#64748b;padding:8px 0;">Evaluating domino pathway...</div>
-                                </div>
-                            </div>
-
-                            <!-- Asymmetric 0 DTE Option Rocket Card (Hero Opportunity) -->
-                            <div id="gc-rocket-card" style="display:none;background:linear-gradient(135deg, #10172d 0%, #151e3a 100%);border:1px solid rgba(245,158,11,0.4);border-radius:10px;padding:18px;margin-bottom:20px;box-shadow:0 4px 16px rgba(245,158,11,0.08);">
-                                <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
-                                    <div>
-                                        <div style="display:flex;align-items:center;gap:8px;">
-                                            <span style="font-size:10px;font-weight:800;color:#000;background:#f59e0b;padding:3px 8px;border-radius:4px;letter-spacing:0.5px;">ASYMMETRIC OPTION ROCKET</span>
-                                            <span style="font-size:10px;font-weight:700;color:#cbd5e1;background:#1e293b;padding:3px 8px;border-radius:4px;">0 DTE RUNAWAY VEHICLE</span>
-                                        </div>
-                                        <div id="gc-rk-strike" style="font-size:22px;font-weight:900;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:6px;">--</div>
-                                    </div>
-                                    <div style="text-align:right;">
-                                        <div style="font-size:10px;color:#94a3b8;font-weight:600;">LTP &bull; GAMMA EFFICIENCY</div>
-                                        <div style="display:flex;align-items:baseline;gap:8px;justify-content:flex-end;">
-                                            <span id="gc-rk-ltp" style="font-size:22px;font-weight:900;color:#f59e0b;font-family:'JetBrains Mono',monospace;">₹--</span>
-                                            <span id="gc-rk-leverage" style="font-size:12px;font-weight:800;color:#10b981;background:rgba(16,185,129,0.15);padding:2px 6px;border-radius:4px;">--x</span>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(110px, 1fr));gap:8px;text-align:center;margin-bottom:12px;">
-                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
-                                        <div style="font-size:10px;color:#94a3b8;font-weight:700;">BUY ZONE</div>
-                                        <div id="gc-rk-buy" style="font-size:13px;font-weight:800;color:#ffffff;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
-                                    </div>
-                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
-                                        <div style="font-size:10px;color:#10b981;font-weight:700;">TARGET 1 (DOMINO 1)</div>
-                                        <div id="gc-rk-t1" style="font-size:13px;font-weight:800;color:#10b981;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
-                                    </div>
-                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
-                                        <div style="font-size:10px;color:#38bdf8;font-weight:700;">TARGET 2 (RUNAWAY)</div>
-                                        <div id="gc-rk-t2" style="font-size:13px;font-weight:800;color:#38bdf8;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
-                                    </div>
-                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
-                                        <div style="font-size:10px;color:#ef4444;font-weight:700;">HARD STOP LOSS</div>
-                                        <div id="gc-rk-sl" style="font-size:13px;font-weight:800;color:#ef4444;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
-                                    </div>
-                                    <div style="background:#0a0f1d;padding:10px 6px;border-radius:6px;border:1px solid #1a2238;">
-                                        <div style="font-size:10px;color:#f59e0b;font-weight:700;">RISK : REWARD</div>
-                                        <div id="gc-rk-rr" style="font-size:13px;font-weight:800;color:#f59e0b;font-family:'JetBrains Mono',monospace;margin-top:3px;">--</div>
-                                    </div>
-                                </div>
-                                <div id="gc-rk-rationale" style="font-size:11px;color:#94a3b8;line-height:1.4;"></div>
-                            </div>
-
-                            <!-- Bottom Action Plan Strip -->
-                            <div style="background:#13182b;border:1px solid #1e2438;border-radius:8px;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                                <div style="display:flex;align-items:center;gap:10px;">
-                                    <span style="font-size:11px;font-weight:800;color:#f59e0b;text-transform:uppercase;letter-spacing:0.5px;">CASCADE ACTION:</span>
-                                    <span id="gc-action-text" style="font-size:13px;font-weight:600;color:#ffffff;">Simulating dynamic dealer rebalance feedback...</span>
-                                </div>
-                                <div style="font-size:11px;color:#64748b;">
-                                    Autoupdating with 0 DTE Spot Shifts
-                                </div>
-                            </div>
-                        </div>
-
                         <!-- 3. REAL-TIME OI DYNAMICS & ORDER FLOW RADAR -->
                         <div class="card" id="oi-velocity-card" style="margin-top:16px;margin-bottom:14px;padding:0;overflow:hidden;border:1px solid rgba(0,229,255,0.25);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,0.45);background:rgba(13,17,36,0.95);">
                             <!-- Top Header Toolbar -->
@@ -6852,6 +6844,7 @@ class VolatilityAnalyzer:
 
                     # Write fragment file that the running page will fetch
                     builder_tab_html = self._BUILDER_TERMINAL_SHELL
+                    positions_tab_html = self._POSITIONS_TERMINAL_SHELL
                     frag_path = html_path.replace('.html', '_fragment.html')
                     fragment_html = f'''
 <div id="frag-regime">{regime_tab_html}</div>
@@ -6862,6 +6855,7 @@ class VolatilityAnalyzer:
 <div id="frag-prob">{prob_tab_html}</div>
 <div id="frag-mm">{mm_tab_html}</div>
 <div id="frag-builder">{builder_tab_html}</div>
+<div id="frag-positions">{positions_tab_html}</div>
 <div id="frag-spot" data-spot="{spot:.0f}" data-time="{now_str}"></div>'''
                     # Atomic-write fragment file (serialized via lock)
                     with _dashboard_write_lock:
@@ -6936,6 +6930,10 @@ class VolatilityAnalyzer:
                     <span id="top-dsp-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:{_dsp_color}; margin-right:5px;"></span>
                     <span id="top-dsp-text">{_dsp_badge_txt}</span>
                 </span>
+                <span id="top-pos-pill" class="status-indicator" style="background:rgba(0,229,255,0.08); color:var(--text-main, #d1d4dc); border:1px solid rgba(0,229,255,0.25); font-size:11px; font-weight:700; cursor:pointer;" title="Active Positions &amp; Strategy Radar">
+                    <span id="top-pos-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#00e5ff; margin-right:5px;"></span>
+                    <span id="top-pos-text">POS: 0 (₹0)</span>
+                </span>
                 <span id="ws-status-badge" class="status-indicator">
                     <span class="pulse-dot"></span> LIVE
                 </span>
@@ -6970,6 +6968,10 @@ class VolatilityAnalyzer:
             <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
             <span>STRATEGY BUILDER</span>
         </button>
+        <button class="tab-btn" data-tab="positions">
+            <svg class="tab-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <span>POSITIONS &amp; SIGNALS</span>
+        </button>
     </nav>
 
     <!-- Main Workspace Container -->
@@ -6980,6 +6982,7 @@ class VolatilityAnalyzer:
         <section id="tab-theta" class="tab-content">{theta_tab_html}</section>
         <section id="tab-mm" class="tab-content">{mm_tab_html}</section>
         <section id="tab-builder" class="tab-content">{builder_tab_html}</section>
+        <section id="tab-positions" class="tab-content">{positions_tab_html}</section>
     </main>
 
     <!-- Client Scripts -->
@@ -6987,12 +6990,11 @@ class VolatilityAnalyzer:
     <script src="/static/js/theta_simulator.js?v=20260918_v2"></script>
     <script src="/static/js/gamma_explosion_terminal.js?v=20260918_v2"></script>
     <script src="/static/js/advanced_vol_terminal.js?v=20260918_v2"></script>
-    <script src="/static/js/gex_rebalance_radar.js?v=20260918_v2"></script>
-    <script src="/static/js/gamma_cascade_radar.js?v=20260924_v1"></script>
     <script src="/static/js/oi_velocity_radar.js?v=20260918_v2"></script>
     <script src="/static/js/iv_surface_terminal.js?v=20260918_v2"></script>
     <script src="/static/js/backtest_studio.js?v=20260930_v1_plain_english"></script>
     <script src="/static/js/strategy_builder_terminal.js?v=20260923_v1"></script>
+    <script src="/static/js/positions_terminal.js?v=20261015_v2_regime"></script>
     <script src="/static/js/dashboard_core.js?v=20260918_v2"></script>
 </body>
 </html>'''

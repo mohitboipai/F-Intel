@@ -1,0 +1,355 @@
+<div style="display:flex; flex-direction:column; gap:16px;">
+    <!-- 1. Top KPI Summary Strip -->
+    <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px;">
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e676;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">NET UNREALIZED P&amp;L</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,230,118,0.15); color:#00e676; font-family:var(--font-mono);">LIVE TICKS</span>
+            </div>
+            <div id="pos-stat-pnl" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffffff; margin:4px 0 2px 0;">₹0.00</div>
+            <div id="pos-stat-pnl-pts" class="metric-sub" style="color:#94a3b8; font-size:11px;">Zero active exposure</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e5ff;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">ACTIVE TRADES</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(0,229,255,0.15); color:#00e5ff; font-family:var(--font-mono);">DEPLOYED</span>
+            </div>
+            <div id="pos-stat-count" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#00e5ff; margin:4px 0 2px 0;">0 TRADES</div>
+            <div id="pos-stat-margin" class="metric-sub" style="color:#94a3b8; font-size:11px;">Margin: ₹0.00</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #ffd54f;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">STRATEGY MEMORY RADAR</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(255,213,79,0.15); color:#ffd54f; font-family:var(--font-mono);">VERIFIED</span>
+            </div>
+            <div id="pos-stat-signals" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffd54f; margin:4px 0 2px 0;">0 ACTIVE</div>
+            <div id="pos-stat-signals-sub" class="metric-sub" style="color:#94a3b8; font-size:11px;">Awaiting strategy setup</div>
+        </div>
+
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #a855f7;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="metric-label" style="font-size:11px;">CONFLICT SHIELD</span>
+                <span style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:4px; background:rgba(168,85,247,0.15); color:#a855f7; font-family:var(--font-mono);">ACTIVE</span>
+            </div>
+            <div id="pos-stat-conflicts" style="font-size:24px; font-weight:900; font-family:var(--font-mono); color:#ffffff; margin:4px 0 2px 0;">0 CLASHES BLOCKED</div>
+            <div id="pos-stat-conflicts-sub" class="metric-sub" style="color:#94a3b8; font-size:11px;">Directional integrity active</div>
+        </div>
+    </div>
+
+    <!-- 1.5 MARKET REGIME & OPTION DUAL RADAR (BUYING VS SELLING) -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e5ff;">
+        <!-- Header row -->
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <div style="width:10px; height:10px; border-radius:50%; background:#00e5ff; box-shadow:0 0 8px #00e5ff;" id="regime-pulse-dot"></div>
+                <div>
+                    <div style="color:#ffffff; font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:8px;">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                        <span>MARKET REGIME &amp; OPTION DUAL-RADAR (SELLING VS BUYING)</span>
+                    </div>
+                    <div style="font-size:11px; color:#868993; margin-top:2px;">
+                        Independent quantitative model: evaluates VRP edge, dealer GEX pinning, and volatility compression to dictate whether to write or buy premium.
+                    </div>
+                </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <span id="regime-badge" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:rgba(0,230,118,0.15); color:#00e676; border:1px solid rgba(0,230,118,0.4);">
+                    <span id="regime-badge-dot" style="width:7px; height:7px; border-radius:50%; background:#00e676;"></span>
+                    <span id="regime-badge-text">CALCULATING REGIME...</span>
+                </span>
+                <span id="regime-score-badge" style="padding:6px 10px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:#131722; color:#cbd5e1; border:1px solid #2a2e39;">
+                    SCORE: <strong id="regime-score-num">--</strong>
+                </span>
+            </div>
+        </div>
+
+        <!-- 4 Quantitative Factor Gauges -->
+        <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin-bottom:14px;">
+            <div style="background:#131722; border:1px solid #2a2e39; border-radius:6px; padding:10px 12px;">
+                <div style="font-size:10px; color:#868993; font-weight:700; text-transform:uppercase; margin-bottom:4px;">1. VOLATILITY RISK PREMIUM (VRP)</div>
+                <div id="gauge-vrp-val" style="font-size:14px; font-weight:800; font-family:var(--font-mono); color:#ffffff;">--</div>
+                <div id="gauge-vrp-sub" style="font-size:10px; color:#00e676; margin-top:2px; font-weight:600;">Evaluating IV vs RV...</div>
+            </div>
+            <div style="background:#131722; border:1px solid #2a2e39; border-radius:6px; padding:10px 12px;">
+                <div style="font-size:10px; color:#868993; font-weight:700; text-transform:uppercase; margin-bottom:4px;">2. DEALER GAMMA EXPOSURE (GEX)</div>
+                <div id="gauge-gex-val" style="font-size:14px; font-weight:800; font-family:var(--font-mono); color:#ffffff;">--</div>
+                <div id="gauge-gex-sub" style="font-size:10px; color:#00e5ff; margin-top:2px; font-weight:600;">Evaluating GEX flow...</div>
+            </div>
+            <div style="background:#131722; border:1px solid #2a2e39; border-radius:6px; padding:10px 12px;">
+                <div style="font-size:10px; color:#868993; font-weight:700; text-transform:uppercase; margin-bottom:4px;">3. OI PINNING CORRIDOR</div>
+                <div id="gauge-oi-val" style="font-size:14px; font-weight:800; font-family:var(--font-mono); color:#ffffff;">--</div>
+                <div id="gauge-oi-sub" style="font-size:10px; color:#ffd54f; margin-top:2px; font-weight:600;">Testing walls...</div>
+            </div>
+            <div style="background:#131722; border:1px solid #2a2e39; border-radius:6px; padding:10px 12px;">
+                <div style="font-size:10px; color:#868993; font-weight:700; text-transform:uppercase; margin-bottom:4px;">4. RANGE COMPRESSION / CHOP</div>
+                <div id="gauge-comp-val" style="font-size:14px; font-weight:800; font-family:var(--font-mono); color:#ffffff;">--</div>
+                <div id="gauge-comp-sub" style="font-size:10px; color:#a855f7; margin-top:2px; font-weight:600;">Measuring range expansion...</div>
+            </div>
+        </div>
+
+        <!-- Strike Selection Cards Grid (Safe vs Optimal Strikes) -->
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+            <!-- CARD 1: SAFE SELL STRIKES -->
+            <div style="background:#131722; border:1px solid rgba(0,230,118,0.3); border-radius:8px; padding:14px; position:relative; overflow:hidden;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+                    <div>
+                        <span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:800; background:rgba(0,230,118,0.15); color:#00e676; border:1px solid rgba(0,230,118,0.3); font-family:var(--font-mono);">
+                            SAFE STRIKE ARCHITECTURE
+                        </span>
+                        <div style="font-size:12px; font-weight:800; color:#ffffff; margin-top:4px;">Conservative Capital Preservation (~88% POP)</div>
+                    </div>
+                    <div style="text-align:right;">
+                        <span id="safe-pop-badge" style="font-size:18px; font-weight:900; font-family:var(--font-mono); color:#00e676;">88% POP</span>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:12px;">
+                    <!-- Short CE Leg -->
+                    <div style="background:rgba(255,51,102,0.06); border:1px solid rgba(255,51,102,0.25); border-radius:6px; padding:8px 10px;">
+                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#868993;">
+                            <span>SELL CALL (CE)</span>
+                            <span id="safe-ce-delta" style="font-family:var(--font-mono); color:#cbd5e1;">Δ 0.11</span>
+                        </div>
+                        <div id="safe-ce-strike" style="font-size:16px; font-weight:900; color:#ffffff; font-family:var(--font-mono); margin:2px 0;">-- CE</div>
+                        <div style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">LTP: <strong id="safe-ce-ltp" style="color:#00e5ff;">₹0.00</strong></div>
+                    </div>
+                    <!-- Short PE Leg -->
+                    <div style="background:rgba(0,230,118,0.06); border:1px solid rgba(0,230,118,0.25); border-radius:6px; padding:8px 10px;">
+                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#868993;">
+                            <span>SELL PUT (PE)</span>
+                            <span id="safe-pe-delta" style="font-family:var(--font-mono); color:#cbd5e1;">Δ -0.09</span>
+                        </div>
+                        <div id="safe-pe-strike" style="font-size:16px; font-weight:900; color:#ffffff; font-family:var(--font-mono); margin:2px 0;">-- PE</div>
+                        <div style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">LTP: <strong id="safe-pe-ltp" style="color:#00e5ff;">₹0.00</strong></div>
+                    </div>
+                </div>
+
+                <div style="font-size:11px; color:#cbd5e1; font-family:var(--font-mono); margin-bottom:12px; display:flex; justify-content:space-between; border-top:1px solid #2a2e39; padding-top:8px;">
+                    <div>Credit: <strong id="safe-credit" style="color:#00e676;">₹0.00</strong> (<span id="safe-credit-inr">₹0</span> / lot)</div>
+                    <div>SL: <strong style="color:#ff3366;">2.0x</strong> · Target: <strong style="color:#00e676;">70% Decay</strong></div>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="PositionsTerminal.deploySellerStrategy('safe', 'STRANGLE')" style="flex:1; background:rgba(0,230,118,0.15); color:#00e676; border:1px solid rgba(0,230,118,0.4); padding:6px 10px; border-radius:4px; font-size:10px; font-weight:800; cursor:pointer;" title="Deploy Safe Short Strangle into paper tracking">
+                        DEPLOY SAFE STRANGLE
+                    </button>
+                    <button onclick="PositionsTerminal.deploySellerStrategy('safe', 'CONDOR')" style="flex:1; background:#1e222d; color:#cbd5e1; border:1px solid #363c4e; padding:6px 10px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;" title="Deploy Hedged Iron Condor (+100pt wings)">
+                        DEPLOY CONDOR (HEDGED)
+                    </button>
+                </div>
+            </div>
+
+            <!-- CARD 2: OPTIMAL SELL STRIKES -->
+            <div style="background:#131722; border:1px solid rgba(0,229,255,0.3); border-radius:8px; padding:14px; position:relative; overflow:hidden;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
+                    <div>
+                        <span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:800; background:rgba(0,229,255,0.15); color:#00e5ff; border:1px solid rgba(0,229,255,0.3); font-family:var(--font-mono);">
+                            OPTIMAL THETA HARVEST
+                        </span>
+                        <div style="font-size:12px; font-weight:800; color:#ffffff; margin-top:4px;">Peak Risk-Adjusted Premium Yield (~78% POP)</div>
+                    </div>
+                    <div style="text-align:right;">
+                        <span id="opt-pop-badge" style="font-size:18px; font-weight:900; font-family:var(--font-mono); color:#00e5ff;">78% POP</span>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:12px;">
+                    <!-- Short CE Leg -->
+                    <div style="background:rgba(255,51,102,0.06); border:1px solid rgba(255,51,102,0.25); border-radius:6px; padding:8px 10px;">
+                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#868993;">
+                            <span>SELL CALL (CE)</span>
+                            <span id="opt-ce-delta" style="font-family:var(--font-mono); color:#cbd5e1;">Δ 0.21</span>
+                        </div>
+                        <div id="opt-ce-strike" style="font-size:16px; font-weight:900; color:#ffffff; font-family:var(--font-mono); margin:2px 0;">-- CE</div>
+                        <div style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">LTP: <strong id="opt-ce-ltp" style="color:#00e5ff;">₹0.00</strong></div>
+                    </div>
+                    <!-- Short PE Leg -->
+                    <div style="background:rgba(0,230,118,0.06); border:1px solid rgba(0,230,118,0.25); border-radius:6px; padding:8px 10px;">
+                        <div style="display:flex; justify-content:space-between; font-size:10px; color:#868993;">
+                            <span>SELL PUT (PE)</span>
+                            <span id="opt-pe-delta" style="font-family:var(--font-mono); color:#cbd5e1;">Δ -0.17</span>
+                        </div>
+                        <div id="opt-pe-strike" style="font-size:16px; font-weight:900; color:#ffffff; font-family:var(--font-mono); margin:2px 0;">-- PE</div>
+                        <div style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">LTP: <strong id="opt-pe-ltp" style="color:#00e5ff;">₹0.00</strong></div>
+                    </div>
+                </div>
+
+                <div style="font-size:11px; color:#cbd5e1; font-family:var(--font-mono); margin-bottom:12px; display:flex; justify-content:space-between; border-top:1px solid #2a2e39; padding-top:8px;">
+                    <div>Credit: <strong id="opt-credit" style="color:#00e5ff;">₹0.00</strong> (<span id="opt-credit-inr">₹0</span> / lot)</div>
+                    <div>SL: <strong style="color:#ff3366;">1.5x</strong> · Target: <strong style="color:#00e676;">65% Decay</strong></div>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="PositionsTerminal.deploySellerStrategy('optimal', 'STRANGLE')" style="flex:1; background:rgba(0,229,255,0.15); color:#00e5ff; border:1px solid rgba(0,229,255,0.4); padding:6px 10px; border-radius:4px; font-size:10px; font-weight:800; cursor:pointer;" title="Deploy Optimal Short Strangle into paper tracking">
+                        DEPLOY OPTIMAL STRANGLE
+                    </button>
+                    <button onclick="PositionsTerminal.deploySellerStrategy('optimal', 'CONDOR')" style="flex:1; background:#1e222d; color:#cbd5e1; border:1px solid #363c4e; padding:6px 10px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;" title="Deploy Hedged Iron Condor (+100pt wings)">
+                        DEPLOY CONDOR (HEDGED)
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Directional Option Buying Alternative (Shown if Regime = OPTION_BUYING) -->
+        <div id="buying-regime-box" style="display:none; margin-top:12px; background:rgba(0,229,255,0.06); border:1px solid rgba(0,229,255,0.3); border-radius:6px; padding:10px 14px; align-items:center; justify-content:space-between;">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <span style="padding:2px 8px; border-radius:4px; background:#00e5ff; color:#0b0e14; font-size:10px; font-weight:900; font-family:var(--font-mono);">
+                    BUYING OPPORTUNITY DETECTED
+                </span>
+                <span id="buying-rec-text" style="font-size:11px; font-weight:700; color:#ffffff;">
+                    Convex momentum impulse favorable: BUY 23050 CE @ ₹85.0
+                </span>
+            </div>
+            <div id="buying-rec-targets" style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">
+                SL: ₹63.8 · Target: ₹123.0
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. Active Positions Cockpit & Situational Guidance -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e676;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
+            <div>
+                <div style="color:#00e676; font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="m16 10-4 4-2-2"/></svg>
+                    <span>ACTIVE POSITIONS &amp; SITUATIONAL TRADE GUIDANCE</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:3px;">
+                    Live position tracking with automatic breakeven trailing, target monitoring, and AI situational guidance.
+                </div>
+            </div>
+            <button onclick="PositionsTerminal.fetchSummary()" style="background:#131722; border:1px solid #2a2e39; color:#00e5ff; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;" title="Refresh active positions">
+                ↺ REFRESH
+            </button>
+        </div>
+
+        <div style="overflow-x:auto;">
+            <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                        <th style="padding:10px;">Strategy / Source</th>
+                        <th style="padding:10px;">Instrument &amp; Strike</th>
+                        <th style="padding:10px;">Lots &amp; Qty</th>
+                        <th style="padding:10px;">Entry LTP</th>
+                        <th style="padding:10px;">Current LTP</th>
+                        <th style="padding:10px;">Net P&amp;L</th>
+                        <th style="padding:10px;">Risk / Targets</th>
+                        <th style="padding:10px;">Live Guidance</th>
+                        <th style="padding:10px; text-align:right;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="pos-table-body">
+                    <tr><td colspan="9" style="text-align:center; padding:24px; color:#868993;">Loading active positions...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- 3. Two-Column Grid: Strategy Memory Signals & Conflict Audit Log -->
+    <div style="display:grid; grid-template-columns: 1.2fr 1fr; gap:16px;">
+        <!-- Left: Backtested Strategy Signals -->
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+            <div style="margin-bottom:12px;">
+                <div style="color:#00e5ff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span>BACKTESTED STRATEGY SIGNALS (SIGNAL MEMORY)</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Emitted strictly when confluence ≥ 50 and gatekeeper is open. Persistent memory tracks outcomes.
+                </div>
+            </div>
+
+            <div style="overflow-x:auto;">
+                <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                    <thead>
+                        <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                            <th style="padding:8px 10px;">Strategy</th>
+                            <th style="padding:8px 10px;">Action</th>
+                            <th style="padding:8px 10px;">Entry</th>
+                            <th style="padding:8px 10px;">Current LTP</th>
+                            <th style="padding:8px 10px;">SL / Targets</th>
+                            <th style="padding:8px 10px;">Score</th>
+                            <th style="padding:8px 10px;">Status</th>
+                            <th style="padding:8px 10px; text-align:right;">Execute</th>
+                        </tr>
+                    </thead>
+                    <tbody id="signals-table-body">
+                        <tr><td colspan="8" style="text-align:center; padding:18px; color:#868993;">Loading signals memory...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Right: Conflict Shield Audit Log -->
+        <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+            <div style="margin-bottom:12px;">
+                <div style="color:#ffd54f; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>CONFLICT SHIELD AUDIT LOG</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Live protection preventing contradictory signals from firing while an active position is alive.
+                </div>
+            </div>
+
+            <div style="overflow-x:auto;">
+                <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                    <thead>
+                        <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
+                            <th style="padding:8px 10px;">Time</th>
+                            <th style="padding:8px 10px;">Candidate</th>
+                            <th style="padding:8px 10px;">Direction</th>
+                            <th style="padding:8px 10px;">Shield Reason</th>
+                            <th style="padding:8px 10px; text-align:right;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="conflicts-table-body">
+                        <tr><td colspan="5" style="text-align:center; padding:18px; color:#868993;">Loading conflict audit...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. All Historical Signals & Resolved Audit Trail -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <div>
+                <div style="color:#ffffff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:8px;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span>ALL HISTORICAL SIGNALS &amp; RESOLVED AUDIT TRAIL</span>
+                    <span id="resolved-count-badge" style="background:rgba(0,229,255,0.15); color:#00e5ff; border:1px solid rgba(0,229,255,0.3); padding:2px 8px; border-radius:4px; font-weight:800; font-size:10px; font-family:var(--font-mono);">0 HISTORICAL SIGNALS</span>
+                </div>
+                <div style="font-size:11px; color:#868993; margin-top:2px;">
+                    Full historical record of all strategy signals with exact entries, exits, realized points, and win/loss audit.
+                </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button type="button" id="btn-hist-all" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:rgba(0,229,255,0.18); color:#00e5ff; border:1px solid #00e5ff; cursor:pointer;" onclick="PositionsTerminal.filterHistorical('ALL')">ALL</button>
+                <button type="button" id="btn-hist-wins" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('WINS')">TARGETS (WINS)</button>
+                <button type="button" id="btn-hist-sl" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('SL')">STOP LOSS</button>
+            </div>
+        </div>
+
+        <div style="overflow-x:auto; max-height:480px; overflow-y:auto;">
+            <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39; position:sticky; top:0; z-index:2;">
+                        <th style="padding:8px 10px;">Resolved Time</th>
+                        <th style="padding:8px 10px;">Strategy</th>
+                        <th style="padding:8px 10px;">Setup</th>
+                        <th style="padding:8px 10px;">Entry &rarr; Exit</th>
+                        <th style="padding:8px 10px;">Realized P&amp;L</th>
+                        <th style="padding:8px 10px;">Exit Reason</th>
+                        <th style="padding:8px 10px; text-align:right;">Outcome</th>
+                    </tr>
+                </thead>
+                <tbody id="resolved-table-body">
+                    <tr><td colspan="7" style="text-align:center; padding:18px; color:#868993;">No historical signals yet.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>

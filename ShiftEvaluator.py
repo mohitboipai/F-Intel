@@ -362,7 +362,15 @@ def evaluate_execution_gate(spot: float, gex_summary: dict) -> GateResult:
     put_wall = float(gex_summary.get('put_wall', 0.0) or 0.0)
     breakout_momentum = bool(gex_summary.get('breakout_momentum', False))
 
-    # 1. Zero-gamma flip buffer check (spot within 0.3% of S_flip)
+    # 1. Explicit Breakout Momentum Override (High directional velocity pushes through flip buffer)
+    if breakout_momentum:
+        return GateResult(
+            allow_trade=True,
+            regime="Momentum Breakout",
+            reason="High directional velocity / momentum override through gamma flip"
+        )
+
+    # 2. Zero-gamma flip buffer check (spot within 0.3% of S_flip)
     if spot > 0 and s_flip > 0:
         dist_ratio = abs(spot - s_flip) / spot
         if dist_ratio < 0.003:
@@ -410,13 +418,7 @@ def evaluate_execution_gate(spot: float, gex_summary: dict) -> GateResult:
             reason=f"Spot ({spot:.0f}) challenging Put Wall ({put_wall:.0f}) — dealer cascade selling acceleration"
         )
 
-    # 6. Explicit Breakout Momentum
-    if breakout_momentum:
-        return GateResult(
-            allow_trade=True,
-            regime="Momentum Breakout",
-            reason="High directional velocity / momentum override"
-        )
+    # (breakout_momentum already handled at the top of this function; no duplicate needed here)
 
     # 7. Positive GEX Pinning (Dealers dampen volatility, causing theta decay in chop)
     return GateResult(

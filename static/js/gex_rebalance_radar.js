@@ -399,6 +399,7 @@
         if ((status === 'IGNITED' || status === 'ARMED') && pOpt && pOpt.strike) {
             showBuyerMinitab({
                 action: `${data.direction === 'BULLISH_CE' ? 'CALL BUY (CE)' : 'PUT BUY (PE)'} ${pOpt.strike}`,
+                strike: pOpt.strike,
                 isCall: data.direction === 'BULLISH_CE',
                 spot: data.spot || 0,
                 regime: data.archetype_name || data.setup_archetype || 'Breakout',
@@ -408,6 +409,7 @@
                 t2: pOpt.runner_target || ((pOpt.current_price || 100) * 1.70),
                 rocket: (oOpt && oOpt.strike && (oOpt.is_active || (oOpt.current_price >= 12 && oOpt.current_price <= 48))) ? {
                     action: `${data.direction === 'BULLISH_CE' ? 'CALL BUY' : 'PUT BUY'} ${oOpt.strike} (ROCKET)`,
+                    strike: oOpt.strike,
                     entry: oOpt.current_price ?? oOpt.ltp ?? 0,
                     t1: oOpt.target_1 ?? ((oOpt.current_price || 25) * 1.5),
                     t2: oOpt.runner_target ?? ((oOpt.current_price || 25) * 2.3),
@@ -433,6 +435,32 @@
             return;
         }
         _lastMinitabAction = actionKey;
+
+        // Store setup for window.fintelSendToBuilder bridge
+        const setupPayload = {
+            strategy_id: "INTRADAY_MOMENTUM_DSP",
+            strategy_name: "Intraday Momentum DSP",
+            action: info.action,
+            strike: info.strike || (info.action.match(/\d+/) ? parseFloat(info.action.match(/\d+/)[0]) : 0),
+            option_type: info.isCall ? 'CE' : 'PE',
+            entry_limit: Number(info.entry),
+            sl_premium: Number(info.sl),
+            t1_premium: Number(info.t1),
+            t2_premium: Number(info.t2),
+            regime: info.regime,
+            otm_rocket: info.rocket ? {
+                strategy_id: "CONVEXITY_MAXIMIZER",
+                strategy_name: "Convexity Maximizer",
+                action: info.rocket.action,
+                strike: info.rocket.strike || (info.rocket.action.match(/\d+/) ? parseFloat(info.rocket.action.match(/\d+/)[0]) : 0),
+                type: info.isCall ? 'CE' : 'PE',
+                entry_limit: Number(info.rocket.entry),
+                target_1: Number(info.rocket.t1),
+                target_2: Number(info.rocket.t2),
+                stop_loss: Number(info.rocket.sl)
+            } : null
+        };
+        window.__LAST_BUYER_SETUP__ = setupPayload;
 
         const color = info.isCall ? '#00e676' : '#ff3366';
         let rocketHtml = '';
@@ -477,8 +505,17 @@
                     <div style="font-weight:800;color:#ffd54f;font-size:15px;margin-top:2px;">₹${Number(info.t2).toFixed(1)}</div>
                 </div>
             </div>
-            <div style="background:rgba(0,229,255,0.06);border:1px solid rgba(0,229,255,0.2);border-radius:6px;padding:8px 10px;font-size:10.5px;color:#cbd5e1;line-height:1.45;">
+            <div style="background:rgba(0,229,255,0.06);border:1px solid rgba(0,229,255,0.2);border-radius:6px;padding:8px 10px;font-size:10.5px;color:#cbd5e1;line-height:1.45;margin-bottom:10px;">
                 <span style="color:#00e5ff;font-weight:800;">⚡ ACTIVE EXIT PLAN:</span> Cut on 2-Bar 9-EMA Momentum Reversal (avg loss ~₹300) or lock +15% after Target 1.
+            </div>
+            <div style="display:grid;grid-template-columns:${info.rocket ? '1fr 1fr' : '1fr'};gap:8px;">
+                <button onclick="if(window.fintelSendToBuilder) window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'primary');" style="background:${color}22;border:1px solid ${color}66;color:${color};padding:8px 12px;border-radius:6px;font-size:11px;font-weight:900;cursor:pointer;letter-spacing:0.5px;transition:all 0.2s;">
+                    ⚡ SEND TO BUILDER
+                </button>
+                ${info.rocket ? `
+                <button onclick="if(window.fintelSendToBuilder) window.fintelSendToBuilder(window.__LAST_BUYER_SETUP__, 'rocket');" style="background:rgba(255,213,79,0.15);border:1px solid rgba(255,213,79,0.4);color:#ffd54f;padding:8px 12px;border-radius:6px;font-size:11px;font-weight:900;cursor:pointer;transition:all 0.2s;">
+                    🚀 ROCKET ONLY
+                </button>` : ''}
             </div>
         `;
     }
@@ -639,17 +676,130 @@
         }
     }
 
+    async function fetchDailyBuyerData() {
+        try {
+            const res = await fetch('/api/daily-buyer?t=' + Date.now());
+            if (!res.ok) return null;
+            return await res.json();
+        } catch (e) {
+            console.warn('[DailyBuyer] Fetch error:', e);
+            return null;
+        }
+    }
+
+    function updateDailyBuyerUI(data) {
+        if (!data) return;
+        const wBadge = document.getElementById('db-window-badge');
+        const sBadge = document.getElementById('db-status-badge');
+        const actVal = document.getElementById('db-action-val');
+        const entVal = document.getElementById('db-entry-val');
+        const t1Val  = document.getElementById('db-t1-val');
+        const t2Val  = document.getElementById('db-t2-val');
+        const slVal  = document.getElementById('db-sl-val');
+        const rsnEl  = document.getElementById('db-reason-text');
+
+        // Session Window Badge
+        if (wBadge) {
+            const win = data.session_window || 'WAITING';
+            const winLbl = data.window_label || win;
+            wBadge.textContent = winLbl;
+            if (win === 'MORNING_EXPANSION' || win === 'AFTERNOON_GAMMA') {
+                wBadge.style.background = 'rgba(0, 230, 118, 0.15)';
+                wBadge.style.color = '#00e676';
+                wBadge.style.borderColor = 'rgba(0, 230, 118, 0.35)';
+            } else if (win === 'DEAD_ZONE_FREEZE') {
+                wBadge.style.background = 'rgba(239, 68, 68, 0.15)';
+                wBadge.style.color = '#ef4444';
+                wBadge.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+            } else {
+                wBadge.style.background = 'rgba(245, 158, 11, 0.15)';
+                wBadge.style.color = '#f59e0b';
+                wBadge.style.borderColor = 'rgba(245, 158, 11, 0.35)';
+            }
+        }
+
+        // Status Badge
+        if (sBadge) {
+            const status = data.status || 'MONITORING';
+            const allowed = Boolean(data.trade_allowed);
+            sBadge.textContent = status.replace(/_/g, ' ');
+            if (allowed) {
+                sBadge.style.background = 'rgba(16, 185, 129, 0.2)';
+                sBadge.style.color = '#10b981';
+                sBadge.style.borderColor = 'rgba(16, 185, 129, 0.4)';
+            } else if (status === 'WINDOW_LOCKED' || status === 'GATEKEEPER_VETOED') {
+                sBadge.style.background = 'rgba(239, 68, 68, 0.15)';
+                sBadge.style.color = '#ef4444';
+                sBadge.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+            } else {
+                sBadge.style.background = 'rgba(56, 189, 248, 0.12)';
+                sBadge.style.color = '#38bdf8';
+                sBadge.style.borderColor = 'rgba(56, 189, 248, 0.3)';
+            }
+        }
+
+        // Action & Levels
+        if (actVal) {
+            actVal.textContent = data.action || 'STAND ASIDE';
+            if (data.trade_allowed) {
+                actVal.style.color = data.option_type === 'PE' ? '#f87171' : '#10b981';
+            } else {
+                actVal.style.color = '#94a3b8';
+            }
+        }
+
+        if (entVal) entVal.textContent = data.entry_limit ? `₹${Number(data.entry_limit).toFixed(1)}` : '--';
+        if (t1Val)  t1Val.textContent  = data.t1_premium ? `₹${Number(data.t1_premium).toFixed(1)} (+22%)` : '--';
+        if (t2Val)  t2Val.textContent  = data.t2_premium ? `₹${Number(data.t2_premium).toFixed(1)} (+55%)` : '--';
+        if (slVal)  slVal.textContent  = data.sl_premium ? `₹${Number(data.sl_premium).toFixed(1)} (-15%)` : '--';
+
+        if (rsnEl) {
+            rsnEl.textContent = data.reason || (data.trade_allowed ? 'Active High-Win-Rate Momentum setup. Trail SL to Breakeven at T1.' : 'Awaiting trending momentum expansion...');
+        }
+
+        // Trigger floating minitab when Daily Momentum Buyer setup is actionable
+        if (data.trade_allowed && data.action && (data.entry_limit || data.entry)) {
+            const entryP = Number(data.entry_limit || data.entry);
+            const isCall = data.option_type === 'CE' || String(data.action).includes('CE');
+            showBuyerMinitab({
+                action: data.action,
+                strike: data.strike,
+                isCall: isCall,
+                spot: data.spot || 0,
+                regime: data.regime || data.window_label || 'Daily Momentum Expansion',
+                entry: entryP,
+                sl: Number(data.sl_premium || (entryP * 0.85)),
+                t1: Number(data.t1_premium || (entryP * 1.22)),
+                t2: Number(data.t2_premium || (entryP * 1.55)),
+                rocket: (data.otm_rocket && (data.otm_rocket.entry_limit || data.otm_rocket.entry)) ? {
+                    action: data.otm_rocket.action || `${isCall ? 'CALL BUY' : 'PUT BUY'} ${data.otm_rocket.strike} (ROCKET)`,
+                    strike: data.otm_rocket.strike,
+                    entry: Number(data.otm_rocket.entry_limit || data.otm_rocket.entry),
+                    t1: Number(data.otm_rocket.t1_premium || data.otm_rocket.t1 || (data.otm_rocket.entry * 1.5)),
+                    t2: Number(data.otm_rocket.t2_premium || data.otm_rocket.t2 || (data.otm_rocket.entry * 2.2)),
+                    sl: Number(data.otm_rocket.sl_premium || data.otm_rocket.sl || (data.otm_rocket.entry * 0.75))
+                } : null
+            });
+        }
+    }
+
     async function pollIntraday() {
         const data = await fetchIntradaySignal();
         if (data) updateIntradaySignalUI(data);
     }
 
+    async function pollDailyBuyer() {
+        const data = await fetchDailyBuyerData();
+        if (data) updateDailyBuyerUI(data);
+    }
+
     async function poll() {
-        const data = await fetchRadarData();
-        if (data) {
-            updateRadarUI(data);
-        }
-        // Also refresh intraday panel on same 3s cycle
+        const [rData, bData] = await Promise.all([
+            fetchRadarData(),
+            fetchDailyBuyerData()
+        ]);
+        if (rData) updateRadarUI(rData);
+        if (bData) updateDailyBuyerUI(bData);
         await pollIntraday();
     }
 
@@ -714,6 +864,7 @@
     window.GexRebalanceRadar = {
         refresh: poll,
         updateUI: updateRadarUI,
+        updateDailyBuyerUI: updateDailyBuyerUI,
         trackPrimary: trackPrimary,
         trackRocket: trackRocket,
         handleWsMessage: function (msg) {
@@ -725,6 +876,10 @@
             if (msg.type === 'intraday_signal') {
                 const payload = msg.payload || msg.data;
                 if (payload) updateIntradaySignalUI(payload);
+            }
+            if (msg.type === 'daily_buyer_update') {
+                const payload = msg.payload || msg.data;
+                if (payload) updateDailyBuyerUI(payload);
             }
         }
     };

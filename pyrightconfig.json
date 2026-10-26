@@ -15,5 +15,8 @@
         "data",
         "**/__pyrefly_virtual__/**"
     ],
+    "extraPaths": [
+        "../.agents/skills/fyers-supercharge/scripts"
+    ],
     "reportMissingModuleSource": "none"
 }
