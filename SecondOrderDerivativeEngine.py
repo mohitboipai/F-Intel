@@ -308,10 +308,13 @@ class SecondOrderDerivativeEngine:
                             pts = final_p - entry_p
                             pnl = pts * (active_trade['lots'] * self.lot_size)
                             current_capital += pnl
-                            active_trade['exit_time'] = t_str
+                            active_trade['exit_time'] = str(t_str)
                             active_trade['exit_price'] = round(final_p, 2)
                             active_trade['exit_reason'] = f"TARGET_2 (+{int(t2_pct*100)}% Volga Surge)"
                             active_trade['pnl'] = round(pnl, 2)
+                            active_trade['lot_pnl'] = round(pnl, 2)
+                            active_trade['points'] = round(pts, 2)
+                            active_trade['capital_deployed'] = round(float(active_trade['lots'] * active_trade['entry_price'] * self.lot_size), 2)
                             active_trade['capital_after'] = round(current_capital, 2)
                             all_trades.append(active_trade)
                             active_trade = None
@@ -349,10 +352,13 @@ class SecondOrderDerivativeEngine:
                             pts = final_p - entry_p
                             pnl = pts * (active_trade['lots'] * self.lot_size)
                             current_capital += pnl
-                            active_trade['exit_time'] = t_str
+                            active_trade['exit_time'] = str(t_str)
                             active_trade['exit_price'] = round(final_p, 2)
                             active_trade['exit_reason'] = rsn
                             active_trade['pnl'] = round(pnl, 2)
+                            active_trade['lot_pnl'] = round(pnl, 2)
+                            active_trade['points'] = round(pts, 2)
+                            active_trade['capital_deployed'] = round(float(active_trade['lots'] * active_trade['entry_price'] * self.lot_size), 2)
                             active_trade['capital_after'] = round(current_capital, 2)
                             all_trades.append(active_trade)
                             active_trade = None
@@ -383,10 +389,13 @@ class SecondOrderDerivativeEngine:
                             pts = final_p - active_trade['entry_price']
                             pnl = pts * (active_trade['lots'] * self.lot_size)
                             current_capital += pnl
-                            active_trade['exit_time'] = t_str
+                            active_trade['exit_time'] = str(t_str)
                             active_trade['exit_price'] = round(final_p, 2)
                             active_trade['exit_reason'] = rsn
                             active_trade['pnl'] = round(pnl, 2)
+                            active_trade['lot_pnl'] = round(pnl, 2)
+                            active_trade['points'] = round(pts, 2)
+                            active_trade['capital_deployed'] = round(float(active_trade['lots'] * active_trade['entry_price'] * self.lot_size), 2)
                             active_trade['capital_after'] = round(current_capital, 2)
                             all_trades.append(active_trade)
                             active_trade = None
@@ -495,8 +504,8 @@ class SecondOrderDerivativeEngine:
                 active_trade = {
                     'trade_id': f"TR_{dt}_{trade_id:03d}",
                     'date': dt,
-                    'strategy': "SECOND_ORDER_COMPOSITE",
-                    'entry_time': t_str,
+                    'strategy': "SECOND_ORDER_GREEKS",
+                    'entry_time': str(t_str),
                     'strike': float(selected_strike),
                     'opt_type': signal_dir,
                     'direction': "BUY",
@@ -518,11 +527,13 @@ class SecondOrderDerivativeEngine:
         return self._generate_report(all_trades, initial_capital, run_dates)
 
     def _generate_report(self, trades: List[Dict[str, Any]], initial_capital: float, run_dates: List[str]) -> Dict[str, Any]:
-        """Calculates standard quant scorecard metrics including Drawdown %, Sharpe, and Win Rate."""
+        """Calculates standard quant scorecard metrics including Drawdown %, Sharpe, Win Rate, and Equity Curve."""
         if not trades:
             return {
                 'ok': True,
                 'summary': {
+                    'strategy': 'SECOND_ORDER_GREEKS',
+                    'mode': 'intraday',
                     'start_date': run_dates[0] if run_dates else '',
                     'end_date': run_dates[-1] if run_dates else '',
                     'days_analyzed': len(run_dates),
@@ -534,7 +545,14 @@ class SecondOrderDerivativeEngine:
                     'total_net_pnl': 0.0,
                     'max_drawdown': 0.0,
                     'max_drawdown_pct': 0.0,
+                    'peak_capital': initial_capital,
                     'total_roi_pct': 0.0,
+                    'min_lots': 1,
+                    'max_lots': 1,
+                    'target_1_hits': 0,
+                    'target_2_hits': 0,
+                    'stop_loss_hits': 0,
+                    'breakeven_hits': 0,
                     'sharpe_ratio': 0.0,
                     'initial_capital': initial_capital,
                     'final_capital': initial_capital
@@ -544,24 +562,45 @@ class SecondOrderDerivativeEngine:
                 'returns': []
             }
 
-        pnls = [t['pnl'] for t in trades]
+        pnls = [float(t.get('pnl', 0.0)) for t in trades]
         wins = [p for p in pnls if p > 0]
         losses = [p for p in pnls if p <= 0]
 
         total_net_pnl = round(sum(pnls), 2)
-        win_rate = round((len(wins) / len(pnls)) * 100.0, 1)
+        win_rate = round((len(wins) / len(pnls)) * 100.0, 1) if pnls else 0.0
         gross_profit = sum(wins)
         gross_loss = abs(sum(losses))
-        profit_factor = round(gross_profit / (gross_loss + 1e-9), 2) if gross_loss > 0 else 99.0
+        profit_factor = round(gross_profit / (gross_loss + 1e-9), 2) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
 
-        cap_series = [t['capital_after'] for t in trades]
+        cap_series = [float(t['capital_after']) for t in trades]
         cap_peaks = np.maximum.accumulate(cap_series)
         cap_dd = cap_peaks - np.array(cap_series)
         max_dd_val = float(np.max(cap_dd)) if len(cap_dd) else 0.0
         max_dd_pct = float(round(np.max(cap_dd / (cap_peaks + 1e-9)) * 100.0, 2)) if len(cap_dd) else 0.0
+        peak_capital = float(np.max(cap_series)) if len(cap_series) else initial_capital
 
         final_capital = float(trades[-1]['capital_after'])
         total_roi_pct = round(((final_capital - initial_capital) / initial_capital) * 100.0, 2)
+
+        cum_pnl = np.cumsum(pnls)
+        equity_curve = [
+            {
+                'date': str(t.get('date', '')),
+                'trade_id': str(t.get('trade_id', f'TR_{idx}')),
+                'pnl': round(float(t.get('pnl', 0.0)), 2),
+                'cum_pnl': round(float(cum), 2),
+                'capital': round(float(t.get('capital_after', 0.0)), 2),
+                'lots': int(t.get('lots', 1))
+            }
+            for idx, (t, cum) in enumerate(zip(trades, cum_pnl))
+        ]
+
+        t1_hits = sum(1 for t in trades if 'TARGET_1' in str(t.get('exit_reason', '')) or 'T1_' in str(t.get('exit_reason', '')))
+        t2_hits = sum(1 for t in trades if 'TARGET_2' in str(t.get('exit_reason', '')) or 'T2_' in str(t.get('exit_reason', '')))
+        sl_hits = sum(1 for t in trades if 'STOP_LOSS' in str(t.get('exit_reason', '')))
+        be_hits = sum(1 for t in trades if 'BREAKEVEN' in str(t.get('exit_reason', '')))
+        min_lots = min((int(t.get('lots', 1)) for t in trades), default=1)
+        max_lots = max((int(t.get('lots', 1)) for t in trades), default=1)
 
         # Approximate annualized Sharpe ratio
         daily_returns = [p / initial_capital for p in pnls]
@@ -572,6 +611,8 @@ class SecondOrderDerivativeEngine:
         return {
             'ok': True,
             'summary': {
+                'strategy': 'SECOND_ORDER_GREEKS',
+                'mode': 'intraday',
                 'start_date': run_dates[0],
                 'end_date': run_dates[-1],
                 'days_analyzed': len(run_dates),
@@ -585,12 +626,86 @@ class SecondOrderDerivativeEngine:
                 'max_drawdown_pct': max_dd_pct,
                 'initial_capital': initial_capital,
                 'final_capital': final_capital,
+                'peak_capital': round(peak_capital, 2),
                 'total_roi_pct': total_roi_pct,
+                'min_lots': min_lots,
+                'max_lots': max_lots,
+                'target_1_hits': t1_hits,
+                'target_2_hits': t2_hits,
+                'stop_loss_hits': sl_hits,
+                'breakeven_hits': be_hits,
                 'sharpe_ratio': sharpe
             },
             'trades': trades,
+            'equity_curve': equity_curve,
             'returns': daily_returns
         }
+
+    def run(self,
+            strategy_name: str = "SECOND_ORDER_GREEKS",
+            mode: str = "intraday",
+            start_date: str = "",
+            end_date: str = "",
+            target_dates: Optional[List[str]] = None,
+            days: int = 60,
+            sl_pct: float = 0.28,
+            t1_pct: float = 0.40,
+            t2_pct: float = 1.30,
+            lots: int = 1,
+            initial_capital: float = 100_000.0,
+            sizing_mode: str = "MAX_CAPITAL",
+            trailing_sl_mode: str = "BREAKEVEN",
+            target_mode: str = "BOTH",
+            book_pct_t1: float = 0.50,
+            lock_profit_pct: float = 0.15,
+            custom_sl_pct: Optional[float] = None,
+            custom_t1_pct: Optional[float] = None,
+            custom_t2_pct: Optional[float] = None,
+            **kwargs) -> Dict[str, Any]:
+        """
+        Unified API compatible runner for Backtest Studio and DataServer.
+        """
+        avail = self.get_available_dates()
+        if not avail:
+            return {'ok': False, 'error': 'No option historical dates available'}
+
+        if start_date or end_date:
+            run_dates = [d for d in avail if (not start_date or d >= start_date) and (not end_date or d <= end_date)]
+        elif target_dates:
+            run_dates = [d for d in avail if d in target_dates]
+        elif days and days > 0:
+            run_dates = avail[-days:] if len(avail) > days else avail
+        else:
+            run_dates = avail
+
+        eff_sl = float(custom_sl_pct) if custom_sl_pct is not None else (sl_pct if sl_pct is not None else 0.28)
+        eff_t1 = float(custom_t1_pct) if custom_t1_pct is not None else (t1_pct if t1_pct is not None else 0.40)
+        eff_t2 = float(custom_t2_pct) if (custom_t2_pct is not None and str(custom_t2_pct).lower() != 'none') else (t2_pct if t2_pct is not None else 1.30)
+        eff_trail = (trailing_sl_mode or "BREAKEVEN").upper()
+        eff_cap = float(initial_capital if initial_capital and initial_capital > 0 else 100_000.0)
+        eff_book = float(book_pct_t1 if book_pct_t1 is not None else 0.50)
+        allow_carry = (str(mode).lower() == 'daily')
+
+        res = self.run_backtest(
+            dates=run_dates,
+            days=len(run_dates),
+            initial_capital=eff_cap,
+            sl_pct=eff_sl,
+            t1_pct=eff_t1,
+            t2_pct=eff_t2,
+            book_pct_t1=eff_book,
+            trailing_mode=eff_trail,
+            allow_hybrid_carry=allow_carry
+        )
+        if res.get('ok') and 'summary' in res:
+            res['summary']['strategy'] = strategy_name
+            res['summary']['mode'] = mode
+            res['summary']['trailing_sl_mode'] = eff_trail
+            res['summary']['sl_pct'] = eff_sl
+            res['summary']['t1_pct'] = eff_t1
+            res['summary']['t2_pct'] = eff_t2
+            res['summary']['sizing_mode'] = sizing_mode
+        return res
 
     # ─────────────────────────────────────────────────────────────────────────
     # Real-Time Telemetry & Live Trigger Evaluation

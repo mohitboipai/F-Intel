@@ -185,6 +185,32 @@ class UnifiedBacktestEngine:
         eff_t1 = float(custom_t1_pct) if custom_t1_pct is not None else t1_pct
         eff_t2 = float(custom_t2_pct) if custom_t2_pct is not None else t2_pct
 
+        is_second_order = strat_upper in ('SECOND_ORDER_GREEKS', 'SECOND_ORDER', 'VANNA_VOLGA', 'SECOND_ORDER_DERIVATIVES')
+        if is_second_order:
+            from SecondOrderDerivativeEngine import SecondOrderDerivativeEngine
+            sode = SecondOrderDerivativeEngine(db_path=self.db_path, data_dir=self.data_dir, lot_size=self.lot_size)
+            return sode.run(
+                strategy_name=strategy_name,
+                mode=mode,
+                start_date=start_date,
+                end_date=end_date,
+                target_dates=target_dates,
+                days=days,
+                sl_pct=eff_sl if custom_sl_pct is not None else 0.28,
+                t1_pct=eff_t1 if custom_t1_pct is not None else 0.40,
+                t2_pct=eff_t2 if custom_t2_pct is not None else 1.30,
+                lots=lots,
+                initial_capital=initial_capital,
+                sizing_mode=sizing_mode,
+                trailing_sl_mode=trailing_sl_mode,
+                target_mode=target_mode,
+                book_pct_t1=book_pct_t1,
+                lock_profit_pct=lock_profit_pct,
+                custom_sl_pct=custom_sl_pct,
+                custom_t1_pct=custom_t1_pct,
+                custom_t2_pct=custom_t2_pct
+            )
+
         is_buyer_20k = strat_upper in ('OPTION_BUYER_20K', 'BUYER_20K', 'SMALL_CAP_BUYER', 'OPTION_BUYER_SMALL_CAP')
         if is_buyer_20k:
             if custom_sl_pct is None and sl_pct == 0.30:

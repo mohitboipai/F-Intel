@@ -115,6 +115,47 @@ class TestSecondOrderLiveTrigger(unittest.TestCase):
         self.assertIn("BUY", res['action'])
         self.assertIn("PE", res['action'])
 
+    def test_second_order_backtest_execution_and_equity_curve(self):
+        """Verify SecondOrderDerivativeEngine backtest runs and outputs proper summary, trades, and equity_curve."""
+        res = self.engine.run(strategy_name="SECOND_ORDER_GREEKS", days=5, initial_capital=100000.0)
+        self.assertTrue(res.get('ok'))
+        self.assertIn('summary', res)
+        self.assertIn('trades', res)
+        self.assertIn('equity_curve', res)
+        summary = res['summary']
+        self.assertEqual(summary['strategy'], 'SECOND_ORDER_GREEKS')
+        self.assertIn('max_drawdown', summary)
+        self.assertIn('max_drawdown_pct', summary)
+        self.assertIn('win_rate_pct', summary)
+        self.assertIn('profit_factor', summary)
+        if res['trades']:
+            self.assertEqual(len(res['trades']), len(res['equity_curve']))
+            trade = res['trades'][0]
+            self.assertIn('trade_id', trade)
+            self.assertIn('lot_pnl', trade)
+            self.assertIn('capital_deployed', trade)
+
+    def test_unified_backtest_engine_second_order_routing(self):
+        """Verify UnifiedBacktestEngine seamlessly dispatches SECOND_ORDER_GREEKS."""
+        from UnifiedBacktestEngine import UnifiedBacktestEngine
+        unified = UnifiedBacktestEngine()
+        res = unified.run(strategy_name="SECOND_ORDER_GREEKS", days=3)
+        self.assertTrue(res.get('ok'))
+        self.assertEqual(res['summary']['strategy'], 'SECOND_ORDER_GREEKS')
+        self.assertIn('equity_curve', res)
+
+    def test_api_backtest_run_second_order(self):
+        """Verify Flask /api/backtest/run endpoint returns HTTP 200 with second-order results."""
+        from DataServer import app
+        client = app.test_client()
+        resp = client.post('/api/backtest/run', json={'strategy': 'SECOND_ORDER_GREEKS', 'days': 3})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data.get('ok'))
+        self.assertEqual(data['summary']['strategy'], 'SECOND_ORDER_GREEKS')
+        self.assertIn('equity_curve', data)
+
 
 if __name__ == '__main__':
     unittest.main()
+

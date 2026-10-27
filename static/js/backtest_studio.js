@@ -223,6 +223,14 @@ function onStrategySelectChange() {
         if (capInp) capInp.value = 20000;
         const lotInp = document.getElementById('bt-lots-input');
         if (lotInp) lotInp.value = 1;
+    } else if (strat === 'SECOND_ORDER_GREEKS' || strat === 'SECOND_ORDER' || strat === 'VANNA_VOLGA') {
+        setTargetMode('BOTH');
+        setCustomT1(40);
+        setBookT1(50);
+        setCustomT2(130);
+        setCustomSL(28);
+        const slSel = document.getElementById('bt-trailing-sl-select');
+        if (slSel) slSel.value = 'BREAKEVEN';
     } else if (strat === 'ROCKET_OTM') {
         setTargetMode('BOTH');
         setCustomT1(50);
@@ -338,6 +346,12 @@ function updateStrategyIntelCard() {
             category: 'Constrained Risk / Small Capital (Single Lot)',
             strike: 'OTM Sweet Spot (₹15–₹45) / Single Lot (65 Qty)',
             indicators: 'DSP SuperSmoother Confluence, Second-Order Greeks (Vanna/Volga), Max 10% DD Guardrail'
+        },
+        'SECOND_ORDER_GREEKS': {
+            name: '🔬 Second-Order Adaptive Greeks (Vanna / Volga Convexity)',
+            category: 'Dynamic Analytical Greeks & Surface Dynamics',
+            strike: 'Volga Sweet Spot (₹25–₹65) / High Volga Efficiency',
+            indicators: 'Analytical Gamma (∂²V/∂S²), Vanna Rehedging Velocity (∂²V/∂S∂σ), Volga Convexity (∂²V/∂σ²), Strict DD ≤ 10%'
         },
         'RADAR_ATM': {
             name: 'Option Buyer Radar (ATM Delta)',

@@ -2661,6 +2661,7 @@ class VolatilityAnalyzer:
                             <option value="INTRADAY_MOMENTUM_DSP">⚡ Intraday Momentum &amp; DSP Breakout (ATM Scalp)</option>
                             <option value="DAILY_MOMENTUM_BUYER">⚡ Daily Momentum Option Buyer (High Win Rate ATM / Microstructure)</option>
                             <option value="OPTION_BUYER_20K">🛡️ ₹20K Small-Cap Option Buyer Champion (Tight Risk, DD &lt; 10%)</option>
+                            <option value="SECOND_ORDER_GREEKS">🔬 Second-Order Adaptive Greeks (Vanna / Volga Convexity Engine)</option>
                         </optgroup>
                         <optgroup label="🎯 Swing &amp; Macro Trend Radars">
                             <option value="RADAR_TREND">🎯 All-Weather Trend-Aligned Radar (Macro 20-EMA + GEX)</option>
