@@ -336,7 +336,8 @@ class OptionSellerStrikeSelector:
         T: float = 7.0 / 365.0,
         key_levels: Optional[Dict[str, Any]] = None,
         r: float = DEFAULT_R,
-        q: float = DEFAULT_Q
+        q: float = DEFAULT_Q,
+        dsp_signals: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         if spot <= 0 or not options_list:
             return self._empty_strikes()
@@ -435,15 +436,25 @@ class OptionSellerStrikeSelector:
         opt_wing_credit = opt_total_credit - (chain_ce.get(opt_ce_wing, 0.0) + chain_pe.get(opt_pe_wing, 0.0))
 
         # ── 4. BUYING OPTION SETUP (When Regime = OPTION_BUYING) ──────────────
-        # Directional selection based on PCR & Spot vs Max Pain
-        is_bullish = pcr >= 1.05 or spot >= levels.get('max_pain', spot)
+        # Directional selection: Prioritize Zero-Lag DSP slope & momentum trigger, falling back to PCR / Max Pain
+        if dsp_signals:
+            dsp_slope = float(dsp_signals.get('ss_slope', 0.0) or 0.0)
+            dsp_trig = str(dsp_signals.get('trigger', dsp_signals.get('dsp_trigger', 'NEUTRAL'))).upper()
+            if dsp_trig == 'LONG_CALL' or dsp_slope >= 0.08:
+                is_bullish = True
+            elif dsp_trig == 'LONG_PUT' or dsp_slope <= -0.08:
+                is_bullish = False
+            else:
+                is_bullish = pcr >= 1.05 or spot >= levels.get('max_pain', spot)
+        else:
+            is_bullish = pcr >= 1.05 or spot >= levels.get('max_pain', spot)
         if is_bullish:
-            buy_strike = _round50(spot + 50.0)   # Mild OTM Call
+            buy_strike = _round50(spot)   # Strict ATM Call
             buy_type = "CE"
             buy_ltp = chain_ce.get(buy_strike, 0.0)
             buy_sym = chain_sym_ce.get(buy_strike, "")
         else:
-            buy_strike = _round50(spot - 50.0)   # Mild OTM Put
+            buy_strike = _round50(spot)   # Strict ATM Put
             buy_type = "PE"
             buy_ltp = chain_pe.get(buy_strike, 0.0)
             buy_sym = chain_sym_pe.get(buy_strike, "")
@@ -581,7 +592,8 @@ class OptionSellerEngine:
         daily_high: float = 0.0,
         daily_low: float = 0.0,
         current_time_str: Optional[str] = None,
-        T: float = 7.0 / 365.0
+        T: float = 7.0 / 365.0,
+        dsp_signals: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Runs complete quantitative evaluation and returns full regime + strike selection model.
@@ -650,7 +662,8 @@ class OptionSellerEngine:
             options_list=options_list,
             atm_iv=atm_iv,
             T=T,
-            key_levels=key_levels
+            key_levels=key_levels,
+            dsp_signals=dsp_signals
         )
 
         # 4. Formulate Actionable Trade Recommendation

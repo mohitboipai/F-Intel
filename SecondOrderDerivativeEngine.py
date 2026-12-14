@@ -483,7 +483,7 @@ class SecondOrderDerivativeEngine:
                         continue
 
                 # Sort by Volga Convexity Efficiency descending
-                candidates.sort(key=lambda c: c[3], reverse=True)
+                candidates.sort(key=lambda c: (abs(c[0] - atm_strike), -c[3]))
                 selected_strike, entry_price, selected_volga, selected_eff = candidates[0]
 
                 # Position sizing based on risk budget (Max 1.5% - 2.0% equity risk per trade)
@@ -862,7 +862,7 @@ class SecondOrderDerivativeEngine:
                 "setup": None
             }
 
-        candidates.sort(key=lambda c: c[3], reverse=True)
+        candidates.sort(key=lambda c: (abs(c[0] - atm_strike), -c[3]))
         selected_strike, entry_price, selected_volga, selected_eff = candidates[0]
 
         sl_price = round(entry_price * (1.0 - sl_pct), 2)

@@ -54,13 +54,17 @@
                     </div>
                 </div>
             </div>
-            <div style="display:flex; align-items:center; gap:10px;">
-                <span id="regime-badge" style="display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:rgba(0,230,118,0.15); color:#00e676; border:1px solid rgba(0,230,118,0.4);">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="arbiter-playbook-badge" style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:rgba(0,229,255,0.15); color:#00e5ff; border:1px solid rgba(0,229,255,0.4);" title="Unified Regime Arbiter Playbook">
+                    <span id="arbiter-badge-dot" style="width:7px; height:7px; border-radius:50%; background:#00e5ff;"></span>
+                    <span id="arbiter-badge-text">ARBITER: EVALUATING...</span>
+                </span>
+                <span id="regime-badge" style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:rgba(0,230,118,0.15); color:#00e676; border:1px solid rgba(0,230,118,0.4);">
                     <span id="regime-badge-dot" style="width:7px; height:7px; border-radius:50%; background:#00e676;"></span>
                     <span id="regime-badge-text">CALCULATING REGIME...</span>
                 </span>
                 <span id="regime-score-badge" style="padding:6px 10px; border-radius:6px; font-weight:800; font-size:11px; font-family:var(--font-mono); background:#131722; color:#cbd5e1; border:1px solid #2a2e39;">
-                    SCORE: <strong id="regime-score-num">--</strong>
+                    SELLER SCORE: <strong id="regime-score-num">--</strong>
                 </span>
             </div>
         </div>
@@ -192,18 +196,28 @@
             </div>
         </div>
 
-        <!-- Directional Option Buying Alternative (Shown if Regime = OPTION_BUYING) -->
-        <div id="buying-regime-box" style="display:none; margin-top:12px; background:rgba(0,229,255,0.06); border:1px solid rgba(0,229,255,0.3); border-radius:6px; padding:10px 14px; align-items:center; justify-content:space-between;">
-            <div style="display:flex; align-items:center; gap:10px;">
-                <span style="padding:2px 8px; border-radius:4px; background:#00e5ff; color:#0b0e14; font-size:10px; font-weight:900; font-family:var(--font-mono);">
-                    BUYING OPPORTUNITY DETECTED
+        <!-- Directional Option Buying & Regime Arbiter Execution Banner -->
+        <div id="buying-regime-box" style="margin-top:14px; background:rgba(0,229,255,0.05); border:1px solid rgba(0,229,255,0.25); border-radius:8px; padding:12px 16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                <span id="buying-rec-badge" style="padding:4px 10px; border-radius:4px; background:#00e5ff; color:#0b0e14; font-size:11px; font-weight:900; font-family:var(--font-mono); letter-spacing:0.5px;">
+                    ⚡ ATM MOMENTUM TRIGGER
                 </span>
-                <span id="buying-rec-text" style="font-size:11px; font-weight:700; color:#ffffff;">
-                    Convex momentum impulse favorable: BUY 23050 CE @ ₹85.0
-                </span>
+                <div>
+                    <div id="buying-rec-text" style="font-size:13px; font-weight:800; color:#ffffff; font-family:var(--font-mono);">
+                        Evaluating real-time momentum triggers &amp; strict ATM strikes...
+                    </div>
+                    <div id="buying-rec-sub" style="font-size:11px; color:#94a3b8; margin-top:2px;">
+                        Quality Gates: VWAP extension, SuperSmoother slope deceleration, COG exhaustion &amp; cooldown latch.
+                    </div>
+                </div>
             </div>
-            <div id="buying-rec-targets" style="font-size:11px; font-family:var(--font-mono); color:#cbd5e1;">
-                SL: ₹63.8 · Target: ₹123.0
+            <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                <div id="buying-rec-targets" style="font-size:12px; font-family:var(--font-mono); color:#cbd5e1; font-weight:700;">
+                    SL: -- · T1: -- · T2: --
+                </div>
+                <button type="button" id="btn-deploy-buyer-atm" onclick="PositionsTerminal.deployDailyBuyer()" style="display:none; background:rgba(0,229,255,0.2); color:#00e5ff; border:1px solid #00e5ff; padding:6px 14px; border-radius:6px; font-size:11px; font-weight:800; cursor:pointer;" title="Deploy this verified ATM Momentum Setup to Live Paper Tracking">
+                    ⚡ DEPLOY ATM BUYER
+                </button>
             </div>
         </div>
     </div>
@@ -220,9 +234,15 @@
                     Live position tracking with automatic breakeven trailing, target monitoring, and AI situational guidance.
                 </div>
             </div>
-            <button onclick="PositionsTerminal.fetchSummary()" style="background:#131722; border:1px solid #2a2e39; color:#00e5ff; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;" title="Refresh active positions">
-                ↺ REFRESH
-            </button>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <button id="autopilot-toggle-btn" onclick="PositionsTerminal.toggleAutoPilot()" style="background:rgba(255,23,68,0.12); border:1px solid rgba(255,23,68,0.35); color:#ff1744; padding:6px 14px; border-radius:6px; font-size:11px; font-weight:800; cursor:pointer; font-family:var(--font-mono); display:inline-flex; align-items:center; gap:6px;" title="Guardian Auto-Pilot: Auto-cut early losses & auto-trail to BE">
+                    <span id="autopilot-dot" style="width:7px; height:7px; border-radius:50%; background:#ff1744;"></span>
+                    <span id="autopilot-text">GUARDIAN AUTO-PILOT: OFF</span>
+                </button>
+                <button onclick="PositionsTerminal.fetchSummary()" style="background:#131722; border:1px solid #2a2e39; color:#00e5ff; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;" title="Refresh active positions">
+                    ↺ REFRESH
+                </button>
+            </div>
         </div>
 
         <div style="overflow-x:auto;">
@@ -247,17 +267,89 @@
         </div>
     </div>
 
+        <!-- 2.5 Dual Tactical Scorecard: When to Buy vs. When to Sell Options -->
+    <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e); border-top:3px solid #00e5ff;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="color:#00e5ff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase;">⚖️ TACTICAL SCORECARD: WHEN TO BUY VS. WHEN TO SELL OPTIONS</span>
+                <span id="regime-current-mode-badge" style="font-size:10px; font-weight:800; padding:2px 8px; border-radius:4px; background:rgba(0,229,255,0.15); color:#00e5ff; font-family:var(--font-mono); border:1px solid rgba(0,229,255,0.3);">CALCULATING REGIME...</span>
+            </div>
+            <div style="font-size:11px; color:#94a3b8; font-family:var(--font-mono);">
+                <span>Nifty Spot: <b id="regime-spot-val" style="color:#ffffff;">--</b></span> | 
+                <span>Expected Move: <b id="regime-em-val" style="color:#ffffff;">--</b></span> | 
+                <span>Regime: <b id="regime-title-val" style="color:#00e676;">--</b></span>
+            </div>
+        </div>
+        
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:14px;">
+            <!-- Option Buying Conditions Box -->
+            <div id="card-when-to-buy" style="background:#131722; border:1px solid rgba(0,229,255,0.25); border-radius:6px; padding:12px; transition:border 0.2s;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <span style="font-size:11px; font-weight:800; color:#00e5ff; display:flex; align-items:center; gap:6px;">
+                        ⚡ WHEN TO BUY OPTIONS (MOMENTUM &amp; CONVEXITY)
+                    </span>
+                    <span id="buy-regime-status-badge" style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:3px; background:rgba(0,229,255,0.15); color:#00e5ff;">ACTIVE CONDITIONS</span>
+                </div>
+                <div style="font-size:11px; color:#cbd5e1; line-height:1.5;">
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-buy-vol" style="color:#00e676;">✓</span> <span><b>Expected Move &gt; 120 pts</b> or IV expanding (Volga &gt; 0)</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-buy-trend" style="color:#00e676;">✓</span> <span><b>Trend Velocity:</b> Institutional velocity &gt; 1.8x or DSP slope &gt; 0.25</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-buy-strike" style="color:#00e676;">✓</span> <span><b>Strike Rule:</b> Strict ATM (0.50 Delta) for max gamma / zero IV drag</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <span id="cond-buy-exit" style="color:#00e676;">✓</span> <span><b>Cut Loss Fast:</b> Early exit on slope death; trail to BE at +30% T1</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Option Selling Conditions Box -->
+            <div id="card-when-to-sell" style="background:#131722; border:1px solid rgba(168,85,247,0.25); border-radius:6px; padding:12px; transition:border 0.2s;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <span style="font-size:11px; font-weight:800; color:#c084fc; display:flex; align-items:center; gap:6px;">
+                        ⏳ WHEN TO SELL OPTIONS (THETA &amp; VOL CRUSH)
+                    </span>
+                    <span id="sell-regime-status-badge" style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:3px; background:rgba(168,85,247,0.15); color:#c084fc;">ACTIVE CONDITIONS</span>
+                </div>
+                <div style="font-size:11px; color:#cbd5e1; line-height:1.5;">
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-sell-vol" style="color:#c084fc;">✓</span> <span><b>Expected Move &lt; 90 pts</b> or high IV rank with flat trend</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-sell-gamma" style="color:#c084fc;">✓</span> <span><b>Market Regime:</b> Low Net GEX drift, rangebound compression</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                        <span id="cond-sell-strike" style="color:#c084fc;">✓</span> <span><b>Strike Rule:</b> 15-20 Delta OTM Strangle / Iron Condor (≥85% POP)</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <span id="cond-sell-exit" style="color:#c084fc;">✓</span> <span><b>Harvest Target:</b> 50% decay (T1), stop-loss at 1.5x initial credit</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 3. Two-Column Grid: Strategy Memory Signals & Conflict Audit Log -->
     <div style="display:grid; grid-template-columns: 1.2fr 1fr; gap:16px;">
         <!-- Left: Backtested Strategy Signals -->
         <div class="card" style="padding:16px; background:var(--bg-surface, #1e222d); border:1px solid var(--border-card, #363c4e);">
-            <div style="margin-bottom:12px;">
-                <div style="color:#00e5ff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                    <span>BACKTESTED STRATEGY SIGNALS (SIGNAL MEMORY)</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+                <div>
+                    <div style="color:#00e5ff; font-size:12px; font-weight:800; letter-spacing:1px; text-transform:uppercase; display:flex; align-items:center; gap:6px;">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        <span>BACKTESTED STRATEGY SIGNALS (SIGNAL MEMORY)</span>
+                    </div>
+                    <div style="font-size:11px; color:#868993; margin-top:2px;">
+                        Emitted strictly when confluence ≥ 50 and gatekeeper is open. Persistent memory tracks outcomes.
+                    </div>
                 </div>
-                <div style="font-size:11px; color:#868993; margin-top:2px;">
-                    Emitted strictly when confluence ≥ 50 and gatekeeper is open. Persistent memory tracks outcomes.
+                <div style="display:flex; align-items:center; gap:6px;">
+                    <button id="sig-filter-all" onclick="PositionsTerminal.filterSignals('ALL')" style="background:#1e293b; border:1px solid #475569; color:#ffffff; padding:4px 8px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;">ALL (<span id="cnt-sig-all">0</span>)</button>
+                    <button id="sig-filter-buy" onclick="PositionsTerminal.filterSignals('BUY')" style="background:rgba(0,229,255,0.1); border:1px solid rgba(0,229,255,0.3); color:#00e5ff; padding:4px 8px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;">⚡ BUY ONLY (<span id="cnt-sig-buy">0</span>)</button>
+                    <button id="sig-filter-sell" onclick="PositionsTerminal.filterSignals('SELL')" style="background:rgba(168,85,247,0.1); border:1px solid rgba(168,85,247,0.3); color:#c084fc; padding:4px 8px; border-radius:4px; font-size:10px; font-weight:700; cursor:pointer;">⏳ SELL ONLY (<span id="cnt-sig-sell">0</span>)</button>
                 </div>
             </div>
 
@@ -265,8 +357,9 @@
                 <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
                     <thead>
                         <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39;">
-                            <th style="padding:8px 10px;">Strategy</th>
-                            <th style="padding:8px 10px;">Action</th>
+                            <th style="padding:8px 10px;">Time</th>
+                            <th style="padding:8px 10px;">Strategy &amp; Type</th>
+                            <th style="padding:8px 10px;">Action / Strike</th>
                             <th style="padding:8px 10px;">Entry</th>
                             <th style="padding:8px 10px;">Current LTP</th>
                             <th style="padding:8px 10px;">SL / Targets</th>
@@ -276,7 +369,7 @@
                         </tr>
                     </thead>
                     <tbody id="signals-table-body">
-                        <tr><td colspan="8" style="text-align:center; padding:18px; color:#868993;">Loading signals memory...</td></tr>
+                        <tr><td colspan="9" style="text-align:center; padding:18px; color:#868993;">Loading signals memory...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -326,10 +419,12 @@
                     Full historical record of all strategy signals with exact entries, exits, realized points, and win/loss audit.
                 </div>
             </div>
-            <div style="display:flex; align-items:center; gap:6px;">
-                <button type="button" id="btn-hist-all" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:rgba(0,229,255,0.18); color:#00e5ff; border:1px solid #00e5ff; cursor:pointer;" onclick="PositionsTerminal.filterHistorical('ALL')">ALL</button>
-                <button type="button" id="btn-hist-wins" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('WINS')">TARGETS (WINS)</button>
-                <button type="button" id="btn-hist-sl" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.1); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('SL')">STOP LOSS</button>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <button type="button" id="btn-hist-all" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:rgba(0,229,255,0.18); color:#00e5ff; border:1px solid #00e5ff; cursor:pointer;" onclick="PositionsTerminal.filterHistorical('ALL')">ALL (<span id="cnt-hist-all">0</span>)</button>
+                <button type="button" id="btn-hist-buy" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#00e5ff; border:1px solid rgba(0,229,255,0.3); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('BUY')">⚡ BUY SIGNALS (<span id="cnt-hist-buy">0</span>)</button>
+                <button type="button" id="btn-hist-sell" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#c084fc; border:1px solid rgba(168,85,247,0.3); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('SELL')">⏳ SELL SIGNALS (<span id="cnt-hist-sell">0</span>)</button>
+                <button type="button" id="btn-hist-wins" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#00e676; border:1px solid rgba(0,230,118,0.3); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('WINS')">TARGETS (<span id="cnt-hist-wins">0</span>)</button>
+                <button type="button" id="btn-hist-sl" class="hist-filter-btn" style="padding:4px 10px; font-size:10px; font-weight:800; border-radius:4px; background:transparent; color:#ff3366; border:1px solid rgba(255,51,102,0.3); cursor:pointer;" onclick="PositionsTerminal.filterHistorical('SL')">STOP LOSS (<span id="cnt-hist-sl">0</span>)</button>
             </div>
         </div>
 
@@ -337,8 +432,9 @@
             <table class="data-table" style="width:100%; font-size:11px; border-collapse:collapse;">
                 <thead>
                     <tr style="background:#131722; color:#868993; text-align:left; border-bottom:1px solid #2a2e39; position:sticky; top:0; z-index:2;">
+                        <th style="padding:8px 10px;">Generated Time</th>
                         <th style="padding:8px 10px;">Resolved Time</th>
-                        <th style="padding:8px 10px;">Strategy</th>
+                        <th style="padding:8px 10px;">Strategy &amp; Type</th>
                         <th style="padding:8px 10px;">Setup</th>
                         <th style="padding:8px 10px;">Entry &rarr; Exit</th>
                         <th style="padding:8px 10px;">Realized P&amp;L</th>
@@ -347,7 +443,7 @@
                     </tr>
                 </thead>
                 <tbody id="resolved-table-body">
-                    <tr><td colspan="7" style="text-align:center; padding:18px; color:#868993;">No historical signals yet.</td></tr>
+                    <tr><td colspan="8" style="text-align:center; padding:18px; color:#868993;">No historical signals yet.</td></tr>
                 </tbody>
             </table>
         </div>

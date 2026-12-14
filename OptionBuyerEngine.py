@@ -34,9 +34,10 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 
 
 class OptionBuyerEngine:
-    def __init__(self, min_dte: float = 0.0, max_dte: float = 7.0):
+    def __init__(self, min_dte: float = 0.0, max_dte: float = 7.0, lot_size: int = 65):
         self.min_dte = min_dte
         self.max_dte = max_dte
+        self.lot_size = lot_size
         self.analytics = OptionAnalytics()
 
     def get_session_window(self, now_time: Optional[Any] = None) -> Dict[str, Any]:
@@ -147,28 +148,32 @@ class OptionBuyerEngine:
         else:
             chain['delta'] = cast(pd.Series, pd.to_numeric(chain['delta'], errors='coerce')).fillna(0.5).abs()
 
-        # Determine target delta based on regime
-        if regime in ("Short Gamma Expansion", "Local Gamma Vacuum", "Call Wall Gamma Squeeze", "Put Wall Gamma Cascade"):
-            # 35Δ–45Δ near ATM to maximize explosive Gamma acceleration
-            target_delta = 0.40
-            candidates = chain[(chain['delta'] >= 0.25) & (chain['delta'] <= 0.55)]
-            if candidates.empty:
-                candidates = chain
-        elif regime == "Volatility Reset":
-            # 50Δ–60Δ ATM/ITM to capture Delta grind and avoid Vega crush
-            target_delta = 0.55
-            candidates = chain[(chain['delta'] >= 0.45) & (chain['delta'] <= 0.65)]
-            if candidates.empty:
-                candidates = chain
+        # ── Strike Selection Logic Aligned with Strict ATM Responsiveness ──
+        # Primary leg provides immediate, high-delta (0.48Δ–0.52Δ) directional impulse
+        # closest to current spot, eliminating OTM lag and excessive theta burn.
+        atm_strike = round(spot / 50.0) * 50.0
+        target_delta = 0.50
+
+        if regime == "Volatility Reset":
+            # 50Δ–55Δ ATM/slight ITM to capture delta grind in compression
+            target_delta = 0.52
+            candidates = chain[(chain['delta'] >= 0.45) & (chain['delta'] <= 0.60)]
         else:
-            # Default ATM delta
-            target_delta = 0.50
+            # Strict ATM for Momentum Breakout, Gamma Expansion, and Squeezes
+            candidates = chain[(chain['delta'] >= 0.42) & (chain['delta'] <= 0.58)]
+
+        if candidates.empty:
+            candidates = chain[(chain['delta'] >= 0.35) & (chain['delta'] <= 0.65)]
+        if candidates.empty:
             candidates = chain
 
-        # Find row closest to target delta
+        # Find contract closest to ATM strike (distance to spot) and nearest to 0.50 delta
         candidates = candidates.copy()
+        candidates['dist_to_atm'] = (candidates['strike'] - atm_strike).abs()
         candidates['delta_diff'] = (candidates['delta'] - target_delta).abs()
-        best_row = candidates.loc[candidates['delta_diff'].idxmin()]
+        # Combined score: 1 strike (50 pts) distance penalty = 1.0, delta diff penalty = 0.5
+        candidates['strike_score'] = (candidates['dist_to_atm'] / 50.0) + (candidates['delta_diff'] * 0.5)
+        best_row = candidates.loc[candidates['strike_score'].idxmin()]
         return cast(pd.Series, best_row)
 
     def select_convexity_rocket_contract(self,
@@ -237,6 +242,103 @@ class OptionBuyerEngine:
         best_rocket = otm_candidates.loc[otm_candidates['convexity_score'].idxmax()]
         return cast(pd.Series, best_rocket)
 
+    def check_entry_quality(
+        self,
+        spot: float,
+        vwap: float,
+        opt_type: str,
+        slope: float,
+        slope_accel: float,
+        call_exhaustion: bool,
+        put_exhaustion: bool,
+        bars_since_last_signal: int = 99,
+        prev_candle_body: float = 0.0,
+        atr_14: float = 0.0,
+    ) -> Tuple[bool, str]:
+        """
+        Entry Quality Gate — blocks re-entries mid-move and chasing entries.
+
+        Returns (True, 'OK') if entry quality passes.
+        Returns (False, 'REASON_CODE: detail') if entry should be blocked.
+
+        Checks (in order):
+          1. VWAP Overextension  — spot too far from VWAP for this slope level
+          2. Slope Deceleration  — slope is weakening (accel negative)
+          3. COG Exhaustion      — momentum top/bottom structure forming
+          4. Re-entry Cooldown   — too few bars since last signal
+          5. Candle Chase        — previous bar was a massive impulse candle
+        """
+        abs_slope = abs(slope)
+
+        # ── 1. VWAP Extension Check ──────────────────────────────────────
+        if vwap > 0:
+            ext_pct = abs(spot - vwap) / spot * 100.0
+            if opt_type == 'CE' and spot > vwap:
+                # Dynamic extension limit: more lenient if slope is explosive
+                if abs_slope >= 0.55:
+                    max_ext_pct = 1.0   # explosive momentum can extend further
+                elif abs_slope >= 0.35:
+                    max_ext_pct = 0.65
+                else:
+                    max_ext_pct = 0.40
+                if ext_pct > max_ext_pct:
+                    return False, (
+                        f"VWAP_OVEREXTENSION: Spot is {ext_pct:.2f}% above VWAP "
+                        f"(limit {max_ext_pct:.2f}% for slope={slope:.3f}). "
+                        f"Price too extended for new CE entry."
+                    )
+            elif opt_type == 'PE' and spot < vwap:
+                if abs_slope >= 0.55:
+                    max_ext_pct = 1.0
+                elif abs_slope >= 0.35:
+                    max_ext_pct = 0.65
+                else:
+                    max_ext_pct = 0.40
+                if ext_pct > max_ext_pct:
+                    return False, (
+                        f"VWAP_OVEREXTENSION: Spot is {ext_pct:.2f}% below VWAP "
+                        f"(limit {max_ext_pct:.2f}% for slope={slope:.3f}). "
+                        f"Price too extended for new PE entry."
+                    )
+
+        # ── 2. Slope Deceleration Check ──────────────────────────────────
+        # slope_accel < -0.04 means slope is bending over fast = momentum dying
+        if slope_accel < -0.04:
+            return False, (
+                f"SLOPE_DECELERATING: Acceleration={slope_accel:.4f} (< -0.04). "
+                f"Momentum is weakening — wait for slope to re-accelerate."
+            )
+
+        # ── 3. COG Exhaustion Check ───────────────────────────────────────
+        if opt_type == 'CE' and call_exhaustion:
+            return False, (
+                "COG_EXHAUSTION_CE: COG crossed below signal while slope is positive. "
+                "Momentum top structure forming — do not buy CE here."
+            )
+        if opt_type == 'PE' and put_exhaustion:
+            return False, (
+                "COG_EXHAUSTION_PE: COG crossed above signal while slope is negative. "
+                "Momentum bottom structure forming — do not buy PE here."
+            )
+
+        # ── 4. Re-entry Cooldown Check ────────────────────────────────────
+        if bars_since_last_signal < 3:
+            return False, (
+                f"COOLDOWN: Only {bars_since_last_signal} bar(s) since last signal "
+                f"(need ≥ 3). Prevents rapid-fire re-entries in same move."
+            )
+
+        # ── 5. Candle Chase Check ─────────────────────────────────────────
+        if atr_14 > 0 and prev_candle_body > 0:
+            chase_ratio = prev_candle_body / atr_14
+            if chase_ratio > 1.2:
+                return False, (
+                    f"CHASING_CANDLE: Prior candle body ({prev_candle_body:.1f}) is "
+                    f"{chase_ratio:.2f}x ATR({atr_14:.1f}). Chasing a large impulse candle."
+                )
+
+        return True, "OK"
+
     def generate_trade_setup(self,
                              confluence_verdict: dict,
                              spot: float,
@@ -251,7 +353,14 @@ class OptionBuyerEngine:
                              strategy_name: str = "Intraday Momentum DSP",
                              return_veto_payload: bool = False,
                              ema9: Optional[float] = None,
-                             min_slope_conviction: float = 0.12) -> Optional[Dict[str, Any]]:
+                             min_slope_conviction: float = 0.20,
+                             slope_accel: float = 0.0,
+                             call_exhaustion: bool = False,
+                             put_exhaustion: bool = False,
+                             bars_since_last_signal: int = 99,
+                             prev_candle_body: float = 0.0,
+                             atr_14: float = 0.0,
+                             enforce_entry_quality: bool = True) -> Optional[Dict[str, Any]]:
         """
         Generates a High-Win-Rate Option Buying Trade Setup if:
           1. Session window is permissible (Morning Expansion or Afternoon Gamma).
@@ -302,10 +411,10 @@ class OptionBuyerEngine:
             has_dsp_breakout = (dsp_trigger in ('LONG_CALL', 'LONG_PUT')) or (ss_slope >= 0.20)
 
             # If Gatekeeper vetoed only due to "Buffer Zone", but DSP confirms an active directional breakout, override!
-            if not allow_trade and regime == "Buffer Zone" and has_dsp_breakout:
+            if not allow_trade and (regime == "Buffer Zone" or (regime == "Positive GEX Pinning" and ss_slope >= 0.25)) and has_dsp_breakout:
                 allow_trade = True
                 regime = "Momentum Breakout"
-                reason = f"DSP Breakout Override ({dsp_trigger}, slope={ss_slope:.2f}) through Gamma Flip Buffer"
+                reason = f"DSP Breakout Override ({dsp_trigger}, slope={ss_slope:.2f}) through {regime}"
 
             if not allow_trade:
                 logger.info(f"🚫 OptionBuyerEngine: Trade VETOED by Gatekeeper. Regime: {regime} | Reason: {reason}")
@@ -449,6 +558,39 @@ class OptionBuyerEngine:
                     'vwap': round(vwap, 1)
                 }
 
+        # ── 2b. Entry Quality Gate ──────────────────────────────────────────
+        if enforce_entry_quality:
+            dsp_slope_val = raw_slope
+            dsp_accel_val = float(dsp_sig.get('slope_accel', slope_accel)) if dsp_sig else slope_accel
+            eq_ok, eq_reason = self.check_entry_quality(
+                spot=spot,
+                vwap=vwap,
+                opt_type=opt_type,
+                slope=dsp_slope_val,
+                slope_accel=dsp_accel_val,
+                call_exhaustion=call_exhaustion or bool(dsp_sig.get('call_exhaustion', False)),
+                put_exhaustion=put_exhaustion or bool(dsp_sig.get('put_exhaustion', False)),
+                bars_since_last_signal=bars_since_last_signal,
+                prev_candle_body=prev_candle_body,
+                atr_14=atr_14,
+            )
+            if not eq_ok:
+                if not return_veto_payload:
+                    return None
+                return {
+                    'strategy_id': strategy_id,
+                    'strategy_name': strategy_name,
+                    'alias_strategy_id': 'DAILY_MOMENTUM_BUYER',
+                    'trade_allowed': False,
+                    'status': 'ENTRY_QUALITY_BLOCKED',
+                    'action': 'STAND_ASIDE',
+                    'session_window': session_info['window'],
+                    'window_label': session_info['label'],
+                    'reason': eq_reason,
+                    'spot': round(spot, 1),
+                    'vwap': round(vwap, 1),
+                }
+
         # ── 3. Tenor Filter (Current Weekly Expiry: 0 <= DTE <= 7) ───────────
         chain = df_chain.copy()
         chain['type'] = chain['type'].astype(str).str.upper()
@@ -558,10 +700,26 @@ class OptionBuyerEngine:
             if gamma == 0.0:
                 gamma = computed_greeks['gamma']
 
-        # ── 5. Targets via High Win-Rate ROI Calibration ─────────────────────
-        # Target 1 calibrated to realistic +22% momentum impulse (+25 pts spot push with ATM delta)
-        spot_move_t1 = max(25.0, spot * 0.0025)
-        spot_move_t2 = max(55.0, spot * 0.0055)
+        # ── 5. Targets via Regime-Adaptive ATR/GEX Calibration ──────────────
+        # Targets scale with intraday ATR and GEX regime for realistic profit capture.
+        _atr_ref = atr_14 if atr_14 > 5.0 else max(25.0, spot * 0.0025)
+        if regime in ("Short Gamma Expansion", "Local Gamma Vacuum",
+                      "Call Wall Gamma Squeeze", "Put Wall Gamma Cascade",
+                      "Momentum Breakout"):
+            # Explosive gamma regimes: wider targets
+            spot_move_t1 = max(40.0, 1.5 * _atr_ref)
+            spot_move_t2 = max(90.0, 3.0 * _atr_ref)
+            # Extra T2 bump if GEX acceleration is strong
+            if gex_acceleration > 1e6:
+                spot_move_t2 = round(spot_move_t2 * 1.20, 1)
+        elif regime == "Volatility Reset":
+            # Delta-grind regime: moderate targets
+            spot_move_t1 = max(25.0, 1.0 * _atr_ref)
+            spot_move_t2 = max(55.0, 2.0 * _atr_ref)
+        else:
+            # Conservative default
+            spot_move_t1 = max(25.0, spot * 0.0025)
+            spot_move_t2 = max(55.0, spot * 0.0055)
 
         dP_target1 = abs(delta) * spot_move_t1 + 0.5 * gamma * (spot_move_t1 ** 2)
         dP_target2 = abs(delta) * spot_move_t2 + 0.5 * gamma * (spot_move_t2 ** 2)
@@ -587,6 +745,19 @@ class OptionBuyerEngine:
 
         if premium_sl >= ltp:
             premium_sl = round(max(0.5, ltp * 0.80), 1)
+
+        # ── 5b. Pre-Flight Risk Budgeting & Dynamic Lot Sizing ───────────────
+        risk_per_share = max(1.0, ltp - premium_sl)
+        lot_size = int(getattr(self, 'lot_size', 65) or 65)
+        risk_per_lot = risk_per_share * lot_size
+        target_capital = float(getattr(self, 'account_capital', 100000.0) or 100000.0)
+        risk_pct = float(getattr(self, 'max_risk_pct', 0.015) or 0.015)  # 1.5% equity risk per trade
+        max_risk_inr = target_capital * risk_pct
+        calc_lots = max(1, int(max_risk_inr // (risk_per_lot + 1e-6)))
+        cost_per_lot = ltp * lot_size
+        affordable_lots = max(1, int((target_capital * 0.40) // (cost_per_lot + 1e-6)))
+        recommended_lots = min(calc_lots, affordable_lots)
+        capital_at_risk = round(recommended_lots * risk_per_lot, 1)
 
         # ── 6. OTM Convexity Rocket Selection (Companion runner) ─────────────
         rocket_row = self.select_convexity_rocket_contract(
@@ -666,6 +837,10 @@ class OptionBuyerEngine:
             'charm_exposure': round(charm, 5),
             'vanna_exposure': round(vanna, 4),
             'otm_rocket': otm_rocket,
+            'lot_size': lot_size,
+            'recommended_lots': recommended_lots,
+            'capital_at_risk': capital_at_risk,
+            'risk_budget_pct': round(risk_pct * 100.0, 1),
             'trigger_context': trigger_context,
             'trade_allowed': True
         }
@@ -674,7 +849,11 @@ class OptionBuyerEngine:
                             active_trade: Dict[str, Any],
                             current_spot: float,
                             current_ltp: float,
-                            dsp_signals: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                            dsp_signals: Optional[Dict[str, Any]] = None,
+                            bars_slope_against: int = 0,
+                            bars_since_entry: int = 0,
+                            max_bars_patience: int = 8,
+                            session_window: str = "") -> Dict[str, Any]:
         """
         Continuously evaluates active buyer trades against high win-rate exit rules:
           • T1 Hit (+30%): locks stop loss at Breakeven (0 risk runner).
@@ -735,14 +914,106 @@ class OptionBuyerEngine:
                 'exit_price': current_ltp
             }
 
-        # 4. Zero-Lag DSP Slope Invalidation (Early Momentum Cutoff)
+        # 4. Zero-Lag DSP Slope — Multi-Rule Exit System ─────────────────────
         if dsp_signals:
             slope = float(dsp_signals.get('ss_slope', 0.0))
-            is_reversed = (opt_type == 'CE' and slope <= -0.28) or (opt_type == 'PE' and slope >= 0.28)
-            if is_reversed and pts_pnl < 0:
+            slope_accel = float(dsp_signals.get('slope_accel', 0.0))
+            call_exhaustion = bool(dsp_signals.get('call_exhaustion', False))
+            put_exhaustion = bool(dsp_signals.get('put_exhaustion', False))
+
+            # Rule 4a: Hard reversal (slope strongly opposed to position)
+            is_hard_reversed = (
+                (opt_type == 'CE' and slope <= -0.20) or
+                (opt_type == 'PE' and slope >= 0.20)
+            )
+            if is_hard_reversed:
                 return {
                     'action': 'EXIT_MOMENTUM_REVERSAL',
-                    'reason': f'⚡ SuperSmoother slope reversed ({slope:.2f}) against {opt_type}. Early exit at {roi_pct}% to protect capital.',
+                    'reason': (
+                        f'⚡ SuperSmoother hard reversal (slope={slope:.3f}) against {opt_type}. '
+                        f'Capital protection exit at {roi_pct:.1f}%.'
+                    ),
+                    'roi_pct': roi_pct,
+                    'points_pnl': pts_pnl,
+                    'exit_price': current_ltp,
+                    'bars_slope_against': bars_slope_against
+                }
+
+            # Rule 4b: 2-bar slope death (slope is near zero / weakly opposed)
+            # This catches momentum dying BEFORE price turns — early and clean exit
+            slope_is_dead = (
+                (opt_type == 'CE' and slope < 0.05) or
+                (opt_type == 'PE' and slope > -0.05)
+            )
+            updated_bars_against = bars_slope_against + 1 if slope_is_dead else 0
+
+            if updated_bars_against >= 2:
+                return {
+                    'action': 'EXIT_SLOPE_DEAD',
+                    'reason': (
+                        f'🛑 Slope dead for {updated_bars_against} consecutive bars '
+                        f'(slope={slope:.3f}). Momentum structure broken. '
+                        f'Early exit at {roi_pct:.1f}% before theta eats premium.'
+                    ),
+                    'roi_pct': roi_pct,
+                    'points_pnl': pts_pnl,
+                    'exit_price': current_ltp,
+                    'bars_slope_against': updated_bars_against
+                }
+
+            # Rule 4c: COG Exhaustion while in-trade
+            if opt_type == 'CE' and call_exhaustion and pts_pnl < 0:
+                return {
+                    'action': 'EXIT_COG_EXHAUSTION',
+                    'reason': (
+                        f'📉 COG exhaustion: COG crossed below signal while slope {slope:.3f}. '
+                        f'Momentum top forming. Exit at {roi_pct:.1f}% to protect capital.'
+                    ),
+                    'roi_pct': roi_pct,
+                    'points_pnl': pts_pnl,
+                    'exit_price': current_ltp,
+                    'bars_slope_against': updated_bars_against
+                }
+            if opt_type == 'PE' and put_exhaustion and pts_pnl < 0:
+                return {
+                    'action': 'EXIT_COG_EXHAUSTION',
+                    'reason': (
+                        f'📈 COG exhaustion: COG crossed above signal while slope {slope:.3f}. '
+                        f'Momentum bottom forming. Exit at {roi_pct:.1f}% to protect capital.'
+                    ),
+                    'roi_pct': roi_pct,
+                    'points_pnl': pts_pnl,
+                    'exit_price': current_ltp,
+                    'bars_slope_against': updated_bars_against
+                }
+
+        else:
+            updated_bars_against = bars_slope_against
+
+        # 5. Dead Zone with Open Loss — cut immediately (theta accelerates)
+        if session_window == 'DEAD_ZONE_FREEZE' and pts_pnl < 0:
+            return {
+                'action': 'EXIT_DEAD_ZONE',
+                'reason': (
+                    f'🛑 Dead Zone (11:30–13:00) active with open loss ({roi_pct:.1f}%). '
+                    f'Theta decay is now the primary risk. Closing to preserve capital.'
+                ),
+                'roi_pct': roi_pct,
+                'points_pnl': pts_pnl,
+                'exit_price': current_ltp
+            }
+
+        # 6. Time-Decay Patience Exceeded — no progress over N bars
+        if bars_since_entry > max_bars_patience:
+            no_progress = abs(pts_pnl) < (entry_p * 0.06)   # < 6% move either way
+            if no_progress:
+                return {
+                    'action': 'EXIT_TIME_DECAY',
+                    'reason': (
+                        f'⏱ No meaningful movement in {bars_since_entry} bars '
+                        f'(P&L={pts_pnl:+.1f}, < 6% of entry). '
+                        f'Theta is the primary risk now. Exit to redeploy capital.'
+                    ),
                     'roi_pct': roi_pct,
                     'points_pnl': pts_pnl,
                     'exit_price': current_ltp
@@ -754,7 +1025,9 @@ class OptionBuyerEngine:
             'points_pnl': pts_pnl,
             'current_price': current_ltp,
             'sl_price': effective_sl,
-            't1_hit': t1_hit
+            't1_hit': t1_hit,
+            'bars_slope_against': updated_bars_against if dsp_signals else bars_slope_against,
+            'bars_since_entry': bars_since_entry + 1
         }
 
 

@@ -36,6 +36,7 @@ Usage:
 
 import os
 import json
+import re
 import uuid
 import threading
 from datetime import datetime
@@ -282,7 +283,55 @@ class SignalMemory:
                     self._save()
                     return False, reason, sig
 
-            # ── 3. Duplicate / Aligned update check ──
+            # ── 2b. Cross-Type Directional Cannibalization (Naked Seller vs Active Buyer) ──
+            if cand_trade_type == "OPTION_SELL" and act_trade_type == "OPTION_BUY":
+                if ("CE" in cand_act and act_dir == "BULLISH" and "STRANGLE" not in cand_act and "CONDOR" not in cand_act) or \
+                   ("PE" in cand_act and act_dir == "BEARISH" and "STRANGLE" not in cand_act and "CONDOR" not in cand_act):
+                    reason = (f"Directional Cannibalization Blocked: Candidate naked {cand_act} directly opposes active "
+                              f"{act_trade_type} {act_act} ({act_dir} run in progress). Stand aside.")
+                    conflict_record = {
+                        "id": str(uuid.uuid4())[:8],
+                        "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        "candidate_action": candidate.get("action", cand_act),
+                        "candidate_direction": cand_dir,
+                        "candidate_trade_type": cand_trade_type,
+                        "candidate_strategy": candidate.get("strategy_id", "STRATEGY"),
+                        "blocked_by_id": sig.get("id"),
+                        "blocked_by_action": s.get("action", act_act),
+                        "blocked_by_direction": act_dir,
+                        "blocked_by_trade_type": act_trade_type,
+                        "conflict_type": "DIRECTIONAL_CANNIBALIZATION",
+                        "reason": reason
+                    }
+                    conflicts = self._data.setdefault("conflicts", [])
+                    conflicts.append(conflict_record)
+                    if len(conflicts) > 50:
+                        self._data["conflicts"] = conflicts[-50:]
+                    self._save()
+                    return False, reason, sig
+
+            # ── 3. Same-Strategy Corridor Shift or Parameter Rebalance ──
+            cand_strat = candidate.get("strategy_id")
+            act_strat = s.get("strategy_id")
+            if cand_strat and act_strat and cand_strat == act_strat:
+                if cand_act == act_act or (cand_strike == act_strike and cand_dir == act_dir):
+                    return True, "ALIGNED_UPDATE", sig
+                else:
+                    # Same strategy rebalancing into new strikes/parameters:
+                    # Retire existing signal cleanly so new setup can deploy without clash
+                    cur_p = float(s.get("current_price", s.get("entry_price", 0)))
+                    ent_p = float(s.get("entry_price", 0))
+                    pnl_change = round(ent_p - cur_p, 2) if (act_trade_type == "OPTION_SELL") else round(cur_p - ent_p, 2)
+                    self.resolve_signal(sig["id"], {
+                        "hit_sl": False, "hit_t1": False, "hit_t2": False,
+                        "exit_price": cur_p, "spot_at_exit": candidate.get("spot", 0),
+                        "pnl_pts": pnl_change,
+                        "status": "STRATEGY_UPDATED",
+                        "reason": f"Strategy parameters rebalanced: {act_act} shifted to {cand_act}"
+                    })
+                    continue
+
+            # ── 3b. Duplicate / Aligned update check across same strike & direction ──
             if cand_act and act_act and (cand_act == act_act or (cand_trade_type == act_trade_type and cand_strike == act_strike and cand_dir == act_dir)):
                 return True, "ALIGNED_UPDATE", sig
 
@@ -327,12 +376,28 @@ class SignalMemory:
             if not allowed:
                 return None, False, reason
             if reason == "ALIGNED_UPDATE" and conflict_sig:
-                # Update existing signal in-place
-                conflict_sig["signal"]["current_price"] = float(entry_price)
-                conflict_sig["signal"]["score"] = float(confluence_score)
+                # Update existing signal in-place with all updated parameters
+                sig_obj = conflict_sig["signal"]
+                sig_obj["current_price"] = float(entry_price)
+                sig_obj["sl_premium"] = float(sl_premium)
+                sig_obj["t1_premium"] = float(t1_premium)
+                sig_obj["t2_premium"] = float(t2_premium)
+                sig_obj["score"] = float(confluence_score)
+                sig_obj["confluence_score"] = float(confluence_score)
+                if metadata:
+                    sig_obj.setdefault("metadata", {}).update(metadata)
                 conflict_sig["timestamp"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 self._save()
                 return conflict_sig["id"], True, "Existing aligned signal updated in-place"
+
+        # Extract CE/PE strikes if multi-leg
+        ce_stk_val = float((metadata or {}).get("ce_strike") or 0.0)
+        pe_stk_val = float((metadata or {}).get("pe_strike") or 0.0)
+        if ce_stk_val <= 0 or pe_stk_val <= 0:
+            m_ce = re.search(r'(\d{5})\s*CE', action, re.IGNORECASE)
+            m_pe = re.search(r'(\d{5})\s*PE', action, re.IGNORECASE)
+            if m_ce: ce_stk_val = float(m_ce.group(1))
+            if m_pe: pe_stk_val = float(m_pe.group(1))
 
         sig_payload = {
             "strategy_id": strategy_id,
@@ -341,6 +406,8 @@ class SignalMemory:
             "action": action,
             "direction": direction.upper(),
             "strike": float(strike),
+            "ce_strike": ce_stk_val,
+            "pe_strike": pe_stk_val,
             "option_type": option_type.upper(),
             "entry": float(entry_price),
             "entry_price": float(entry_price),
@@ -414,6 +481,14 @@ class SignalMemory:
                 sig["outcome"].update(outcome)
                 sig["outcome"]["resolved"]    = True
                 sig["outcome"]["resolved_at"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                sig["outcome"]["generated_at"] = sig.get("timestamp") or sig.get("signal", {}).get("timestamp", "")
+                try:
+                    t_gen_str = sig["outcome"]["generated_at"]
+                    if t_gen_str:
+                        t_gen = datetime.strptime(t_gen_str, '%Y-%m-%d %H:%M:%S')
+                        sig["outcome"]["duration_sec"] = max(0, int((datetime.now() - t_gen).total_seconds()))
+                except Exception:
+                    sig["outcome"]["duration_sec"] = 0
                 sig["signal"]["status"]       = outcome.get("status", "RESOLVED")
                 self._data["resolved_signals"].append(sig)
                 self._data["active_signals"].remove(sig)
@@ -630,11 +705,9 @@ class SignalMemory:
 
                 if live_chain:
                     if is_multi_leg:
-                        # Extract both CE and PE strikes for multi-leg strategies
-                        meta = s.get("metadata", {}) or {}
-                        opt_model = meta.get("strikes", {}).get("optimal") or meta.get("strikes", {}).get("safe") or {}
-                        ce_stk = float(opt_model.get("ce_strike") or s.get("ce_strike") or 0.0)
-                        pe_stk = float(opt_model.get("pe_strike") or s.get("pe_strike") or 0.0)
+                        # Extract exact CE and PE strikes for multi-leg strategies (never fallback to mismatched optimal strikes)
+                        ce_stk = float(s.get("ce_strike") or 0.0)
+                        pe_stk = float(s.get("pe_strike") or 0.0)
 
                         if ce_stk <= 0 or pe_stk <= 0:
                             m_ce = re.search(r'(\d{5})\s*CE', action_str, re.IGNORECASE)
@@ -642,25 +715,32 @@ class SignalMemory:
                             if m_ce: ce_stk = float(m_ce.group(1))
                             if m_pe: pe_stk = float(m_pe.group(1))
 
+                        if ce_stk <= 0 or pe_stk <= 0:
+                            meta = s.get("metadata", {}) or {}
+                            safe_model = meta.get("strikes", {}).get("safe") or meta.get("strikes", {}).get("optimal") or {}
+                            if ce_stk <= 0: ce_stk = float(safe_model.get("ce_strike") or 0.0)
+                            if pe_stk <= 0: pe_stk = float(safe_model.get("pe_strike") or 0.0)
+
                         ce_ltp = 0.0
                         pe_ltp = 0.0
                         ce_chain = live_chain.get("CE", {}) if isinstance(live_chain.get("CE"), dict) else {}
-                        for k in (ce_stk, float(ce_stk), round(ce_stk), str(round(ce_stk))):
+                        for k in (ce_stk, float(ce_stk), round(ce_stk), str(round(ce_stk)), str(ce_stk)):
                             if k in ce_chain and float(ce_chain[k]) > 0:
                                 ce_ltp = float(ce_chain[k])
                                 break
                         pe_chain = live_chain.get("PE", {}) if isinstance(live_chain.get("PE"), dict) else {}
-                        for k in (pe_stk, float(pe_stk), round(pe_stk), str(round(pe_stk))):
+                        for k in (pe_stk, float(pe_stk), round(pe_stk), str(round(pe_stk)), str(pe_stk)):
                             if k in pe_chain and float(pe_chain[k]) > 0:
                                 pe_ltp = float(pe_chain[k])
                                 break
 
+                        # Strict multi-leg validation: Both legs must be live to compute a valid strangle premium!
                         if ce_ltp > 0 and pe_ltp > 0:
                             live_price = round(ce_ltp + pe_ltp, 2)
                             found_live = True
-                        elif ce_ltp > 0 or pe_ltp > 0:
-                            live_price = round(ce_ltp + pe_ltp, 2)
-                            found_live = True
+                        else:
+                            # Do NOT use partial single-leg sum; keep current tracked price to avoid false Stop Loss spikes
+                            live_price = float(s.get("current_price") or entry_p)
                     else:
                         # Single-leg resolution
                         # A. Check composite tuple keys
@@ -731,6 +811,68 @@ class SignalMemory:
                     }
                     to_resolve.append((sig["id"], outcome))
                     continue
+
+                # ── Early Momentum Invalidation Cuts for Option Buyer Trades ──
+                dsp_sig = kwargs.get("dsp_signals")
+                session_win = kwargs.get("session_window", "")
+                if not is_seller and dsp_sig:
+                    slope = float(dsp_sig.get("ss_slope", 0.0) or 0.0)
+                    # Rule 4a: Hard momentum reversal against position
+                    is_hard_reversed = (
+                        (opt_type == "CE" and slope <= -0.20) or
+                        (opt_type == "PE" and slope >= 0.20)
+                    )
+                    if is_hard_reversed and pnl_pts < 0:
+                        outcome = {
+                            "hit_sl": False,
+                            "hit_t1": bool(sig.get("outcome", {}).get("hit_t1", False)),
+                            "hit_t2": False,
+                            "exit_price": round(live_price, 2),
+                            "spot_at_exit": current_spot,
+                            "pnl_pts": pnl_pts,
+                            "roi_pct": roi_pct,
+                            "status": "MOMENTUM_REVERSAL_EXIT",
+                            "reason": f"Early cutoff: SuperSmoother slope reversed ({slope:+.3f}) against {direction}. Loss cut early at {roi_pct:+.1f}% to preserve capital."
+                        }
+                        to_resolve.append((sig["id"], outcome))
+                        continue
+
+                    # Rule 4b: 2-bar slope death (momentum dead for 2 checks)
+                    slope_is_dead = (
+                        (opt_type == "CE" and slope < 0.05) or
+                        (opt_type == "PE" and slope > -0.05)
+                    )
+                    s["bars_slope_against"] = s.get("bars_slope_against", 0) + 1 if slope_is_dead else 0
+                    if s["bars_slope_against"] >= 2 and pnl_pts < 0:
+                        outcome = {
+                            "hit_sl": False,
+                            "hit_t1": bool(sig.get("outcome", {}).get("hit_t1", False)),
+                            "hit_t2": False,
+                            "exit_price": round(live_price, 2),
+                            "spot_at_exit": current_spot,
+                            "pnl_pts": pnl_pts,
+                            "roi_pct": roi_pct,
+                            "status": "SLOPE_DEAD_EXIT",
+                            "reason": f"Early cutoff: Slope dead for 2+ checks ({slope:+.3f}). Momentum structure failed. Loss cut early at {roi_pct:+.1f}%.",
+                        }
+                        to_resolve.append((sig["id"], outcome))
+                        continue
+
+                    # Rule 5: Dead Zone with open loss
+                    if session_win == "DEAD_ZONE_FREEZE" and pnl_pts < 0:
+                        outcome = {
+                            "hit_sl": False,
+                            "hit_t1": bool(sig.get("outcome", {}).get("hit_t1", False)),
+                            "hit_t2": False,
+                            "exit_price": round(live_price, 2),
+                            "spot_at_exit": current_spot,
+                            "pnl_pts": pnl_pts,
+                            "roi_pct": roi_pct,
+                            "status": "DEAD_ZONE_EXIT",
+                            "reason": f"Early cutoff: Dead Zone active with open loss ({roi_pct:+.1f}%). Cut before mid-day theta decay accelerates.",
+                        }
+                        to_resolve.append((sig["id"], outcome))
+                        continue
 
                 # Check Target 2 (Runner / Max Decay Target)
                 if is_seller:

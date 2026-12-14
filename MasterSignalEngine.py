@@ -433,12 +433,60 @@ class MasterSignalEngine:
         dsp_results = {}
         if price_series is not None and len(price_series) >= 5:
             dsp_results = evaluate_dsp_signals(price_series)
+            ss_slope = dsp_results.get('ss_slope', 0.0)
+            slope_accel = dsp_results.get('slope_accel', 0.0)
+            call_exhaustion = dsp_results.get('call_exhaustion', False)
+            put_exhaustion = dsp_results.get('put_exhaustion', False)
+
             if dsp_results['call_trigger']:
-                rationale.append(f"⚡ DSP TRIGGER: Ehlers SuperSmoother slope > 0 & COG ({dsp_results['current_cog']:.2f}) > Signal ({dsp_results['current_cog_signal']:.2f}) [P_dom={dsp_results['dominant_cycle']}].")
-                score += 0.5
+                # Scale DSP boost by slope magnitude (not binary)
+                _slope_boost = min(0.8, max(0.3, abs(ss_slope) * 1.5))
+                # Reduce boost if momentum is exhausting
+                if call_exhaustion:
+                    _slope_boost *= 0.3
+                    rationale.append(
+                        f"⚠️ DSP EXHAUSTION: Call trigger active but COG exhaustion detected "
+                        f"(slope={ss_slope:.3f}). Momentum weakening — reduced boost."
+                    )
+                else:
+                    rationale.append(
+                        f"⚡ DSP TRIGGER: SuperSmoother slope={ss_slope:+.3f} "
+                        f"& COG ({dsp_results['current_cog']:.2f}) > Signal "
+                        f"({dsp_results['current_cog_signal']:.2f}) "
+                        f"[P_dom={dsp_results['dominant_cycle']}]."
+                    )
+                score += _slope_boost
+
             elif dsp_results['put_trigger']:
-                rationale.append(f"⚡ DSP TRIGGER: Ehlers SuperSmoother slope < 0 & COG ({dsp_results['current_cog']:.2f}) < Signal ({dsp_results['current_cog_signal']:.2f}) [P_dom={dsp_results['dominant_cycle']}].")
-                score -= 0.5
+                _slope_boost = min(0.8, max(0.3, abs(ss_slope) * 1.5))
+                if put_exhaustion:
+                    _slope_boost *= 0.3
+                    rationale.append(
+                        f"⚠️ DSP EXHAUSTION: Put trigger active but COG exhaustion detected "
+                        f"(slope={ss_slope:.3f}). Momentum weakening — reduced boost."
+                    )
+                else:
+                    rationale.append(
+                        f"⚡ DSP TRIGGER: SuperSmoother slope={ss_slope:+.3f} "
+                        f"& COG ({dsp_results['current_cog']:.2f}) < Signal "
+                        f"({dsp_results['current_cog_signal']:.2f}) "
+                        f"[P_dom={dsp_results['dominant_cycle']}]."
+                    )
+                score -= _slope_boost
+
+            # Invalidation penalty: penalize score if signal is dying
+            if dsp_results.get('call_invalidation') and score > 0:
+                score *= 0.5
+                rationale.append(
+                    f"🚫 DSP INVALIDATION: Bullish momentum structure breaking "
+                    f"(slope={ss_slope:.3f}). Score halved."
+                )
+            if dsp_results.get('put_invalidation') and score < 0:
+                score *= 0.5
+                rationale.append(
+                    f"🚫 DSP INVALIDATION: Bearish momentum structure breaking "
+                    f"(slope={ss_slope:.3f}). Score halved."
+                )
 
         # --- F. SESSION PHASE MODIFIER ---
         if session_phase == 'MID_TREND':
@@ -449,11 +497,13 @@ class MasterSignalEngine:
 
         # 4. Final Verdict Mapping
         # ------------------------
-        if score >= 1.0:     verdict = "STRONG BULLISH"
-        elif score > 0.3:    verdict = "BULLISH"
-        elif score <= -1.0:  verdict = "STRONG BEARISH"
-        elif score < -0.3:   verdict = "BEARISH"
-        else:                verdict = "NEUTRAL / RANGEBOUND"
+        # Thresholds raised: score of 0.3 was too easy to reach on thin evidence.
+        # Now requires meaningful multi-pillar confluence for a directional verdict.
+        if score >= 1.3:      verdict = "STRONG BULLISH"
+        elif score >= 0.7:    verdict = "BULLISH"
+        elif score <= -1.3:   verdict = "STRONG BEARISH"
+        elif score <= -0.7:   verdict = "BEARISH"
+        else:                 verdict = "NEUTRAL / RANGEBOUND"
 
         if is_long_gamma and not is_local_short and abs(score) < 0.8:
             rationale.append("Conviction tempered due to Macro Long Gamma pinning.")
@@ -464,12 +514,26 @@ class MasterSignalEngine:
         if session_phase == 'MID_TREND':
             confidence = min(confidence * 1.10, 1.0)
 
+        # Classify DSP slope conviction tier for downstream consumers
+        _abs_slope = abs(dsp_results.get('ss_slope', 0.0)) if dsp_results else 0.0
+        if _abs_slope >= 0.70:
+            _slope_conviction = 'EXPLOSIVE'
+        elif _abs_slope >= 0.50:
+            _slope_conviction = 'STRONG'
+        elif _abs_slope >= 0.35:
+            _slope_conviction = 'MODERATE'
+        elif _abs_slope >= 0.20:
+            _slope_conviction = 'WEAK'
+        else:
+            _slope_conviction = 'NONE'
+
         result = {
-            'verdict':     verdict,
-            'score':       round(score, 2),
-            'confidence':  round(confidence, 2),
-            'rationale':   rationale,
-            'dsp_signals': dsp_results
+            'verdict':          verdict,
+            'score':            round(score, 2),
+            'confidence':       round(confidence, 2),
+            'rationale':        rationale,
+            'dsp_signals':      dsp_results,
+            'slope_conviction': _slope_conviction,
         }
 
         # Write verdict back into SignalMemory

@@ -38,7 +38,8 @@ class LiveTradeTracker:
         spot: float,
         gate_result: Optional[Any] = None,
         dsp_signals: Optional[Dict[str, Any]] = None,
-        live_chain: Optional[Dict[str, Any]] = None
+        live_chain: Optional[Dict[str, Any]] = None,
+        session_window: str = ""
     ) -> Dict[str, Any]:
         """
         Evaluate a single active position against live telemetry.
@@ -175,6 +176,14 @@ class LiveTradeTracker:
             elif dsp_slope > 0.05 or dsp_trigger == "LONG_CALL":
                 dsp_reversing = True
 
+        # Track consecutive checks with adverse slope for Early Loss-Cutting
+        if dsp_signals:
+            slope_is_dead = (opt_type == "CE" and dsp_slope < 0.05) or (opt_type == "PE" and dsp_slope > -0.05)
+            if slope_is_dead:
+                position["bars_slope_against"] = position.get("bars_slope_against", 0) + 1
+            elif (opt_type == "CE" and dsp_slope >= 0.08) or (opt_type == "PE" and dsp_slope <= -0.08):
+                position["bars_slope_against"] = 0
+
         # ── 5. Phase Classification ──────────────────────────────────────────
         # Priority order: T2 Hit -> T1 Hit -> SL Breached -> Near T1 -> Near SL -> Gate Closed -> DSP Reversal -> Trending -> Stalling
         phase = "DEVELOPING"
@@ -207,6 +216,18 @@ class LiveTradeTracker:
             badge_color = "#ff3366"
             status_level = "WARNING"
             guidance = f"⚠️ Near Stop Loss (only {sl_dist_pts:.1f} pts cushion remaining). Observe 9-EMA price action. Do not widen stop loss."
+        elif action == "BUY" and session_window == "DEAD_ZONE_FREEZE" and pnl_pct < 0:
+            phase = "DEAD_ZONE_CUT"
+            badge_color = "#ef4444"
+            status_level = "DANGER"
+            guidance = f"🛑 DEAD ZONE FREEZE (11:30–13:00) reached with open loss ({pnl_pct:+.1f}%). Mid-day theta burn accelerates. CUT POSITION to preserve capital."
+        elif action == "BUY" and (
+            (opt_type == "CE" and dsp_slope < 0.05) or (opt_type == "PE" and dsp_slope > -0.05)
+        ) and pnl_pct < 0 and position.get("bars_slope_against", 0) >= 2:
+            phase = "SLOPE_DEAD"
+            badge_color = "#ff1744"
+            status_level = "DANGER"
+            guidance = f"🛑 SLOPE DEAD for 2+ checks ({dsp_slope:+.3f}). Momentum impulse has completely evaporated. CUT POSITION NOW at {pnl_pct:+.1f}% before theta eats remaining premium!"
         elif not gate_allowed:
             phase = "GATE_CLOSED"
             badge_color = "#ffd54f"

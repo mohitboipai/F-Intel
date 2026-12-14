@@ -19,7 +19,6 @@ temporary extraction directory (_MEIPASS).  The *project root* (where DataServer
 lives) is the directory that contains the .exe, i.e. the parent of sys.executable.
 We detect this at runtime and set PROJECT_ROOT accordingly.
 """
-
 import sys
 
 # Ensure stdout can print Unicode (like ✓) on Windows consoles
@@ -36,6 +35,8 @@ import datetime
 import time
 import re
 import pathlib
+import socket
+import urllib.request
 
 import colorama
 from colorama import Fore, Style
@@ -63,7 +64,21 @@ os.chdir(PROJECT_ROOT)
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-PYTHON_EXE: pathlib.Path = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
+def _resolve_python_exe() -> pathlib.Path:
+    """Resolve the project virtualenv Python interpreter with safe fallbacks."""
+    candidates = [
+        PROJECT_ROOT / ".venv" / "Scripts" / "python.exe",
+        PROJECT_ROOT / ".venv" / "bin" / "python",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    if not getattr(sys, "frozen", False) and sys.executable:
+        return pathlib.Path(sys.executable)
+    return candidates[0]
+
+
+PYTHON_EXE: pathlib.Path = _resolve_python_exe()
 
 # ──────────────────────────────────────────────────────────────────────────────
 # HELPERS — coloured printing
@@ -122,7 +137,7 @@ def _start_stream_thread(process: subprocess.Popen, source: str,
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _step1_splash(session_ts: str):
-    subprocess.run(["cls" if os.name == "nt" else "clear"], shell=True)
+    os.system("cls" if os.name == "nt" else "clear")
 
     banner = (
         "╔═══════════════════════════════════════════════════╗\n"
@@ -164,7 +179,7 @@ def _step1_splash(session_ts: str):
 _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
-def _prompt_date(label: str, default: str = "") -> str:
+def _prompt_date(label: str, default: str = "", min_date: datetime.date | None = None) -> str:
     """Loop until a valid YYYY-MM-DD date is entered. Pressing Enter accepts default if provided."""
     prompt_suffix = f" [{default}]" if default else ""
     while True:
@@ -175,14 +190,26 @@ def _prompt_date(label: str, default: str = "") -> str:
                 return default
             raise
         if not raw and default:
-            return default
-        if _DATE_RE.match(raw):
-            try:
-                datetime.date.fromisoformat(raw)
-                return raw
-            except ValueError:
-                pass
-        print(_red("  Invalid date. Use YYYY-MM-DD format."))
+            candidate = default
+        elif _DATE_RE.match(raw):
+            candidate = raw
+        else:
+            print(_red("  Invalid date. Use YYYY-MM-DD format."))
+            continue
+
+        try:
+            parsed = datetime.date.fromisoformat(candidate)
+        except ValueError:
+            print(_red("  Invalid calendar date. Use YYYY-MM-DD format."))
+            continue
+
+        if min_date and parsed < min_date:
+            print(_red(f"  Date {candidate} is earlier than {min_date.isoformat()}. Please enter a valid date."))
+            if not raw:
+                default = ""
+                prompt_suffix = ""
+            continue
+        return candidate
 
 
 def _step2_expiry(launcher_log) -> tuple[str, str]:
@@ -190,13 +217,22 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
     print(_white("─── Session Configuration ───"))
     print()
 
+    today = datetime.date.today()
     def_near, def_far = "", ""
     try:
         session_path = PROJECT_ROOT / "fintel_session.json"
         if session_path.exists():
             saved = json.loads(session_path.read_text(encoding="utf-8"))
-            def_near = saved.get("near_expiry", "")
-            def_far = saved.get("far_expiry", "")
+            saved_near = saved.get("near_expiry", "")
+            saved_far = saved.get("far_expiry", "")
+            if _DATE_RE.match(saved_near) and datetime.date.fromisoformat(saved_near) >= today:
+                def_near = saved_near
+            elif saved_near:
+                print(_yellow(f"  ⚠ Saved Near Expiry ({saved_near}) has already passed — please enter a new one."))
+            if _DATE_RE.match(saved_far) and datetime.date.fromisoformat(saved_far) >= today:
+                def_far = saved_far
+            elif saved_far:
+                print(_yellow(f"  ⚠ Saved Far Expiry ({saved_far}) has already passed — please enter a new one."))
     except Exception:
         pass
 
@@ -206,8 +242,9 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
         near, far = near_env, far_env
         print(_dim(f"  Loaded expiries from environment variables (headless VPS mode)."))
     else:
-        near = _prompt_date("Near Expiry (weekly,  YYYY-MM-DD)", default=def_near)
-        far  = _prompt_date("Far  Expiry (monthly, YYYY-MM-DD)", default=def_far)
+        near = _prompt_date("Near Expiry (weekly,  YYYY-MM-DD)", default=def_near, min_date=today)
+        near_date = datetime.date.fromisoformat(near)
+        far  = _prompt_date("Far  Expiry (monthly, YYYY-MM-DD)", default=def_far, min_date=near_date)
 
     print()
     print(_green(f"  ✓ Expiries set — Near: {near}  Far: {far}"))
@@ -232,9 +269,6 @@ def _step2_expiry(launcher_log) -> tuple[str, str]:
 # STEP 2.5 — FYERS MARKET AUTHENTICATION
 # ──────────────────────────────────────────────────────────────────────────────
 
-import socket
-import urllib.request
-
 def _is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -252,9 +286,17 @@ def _free_port(port: int, launcher_log) -> None:
     print(_bright_yellow(f"  ⚠ Port {port} is active. Terminating orphaned process..."))
     try:
         if os.name == "nt":
-            out = subprocess.check_output(f'netstat -ano | findstr :{port}', shell=True, text=True, errors='replace')
+            res = subprocess.run(
+                f'netstat -ano | findstr :{port}',
+                shell=True,
+                capture_output=True,
+                text=True,
+                errors='replace',
+            )
+            if res.returncode != 0 or not res.stdout.strip():
+                return
             pids = set()
-            for line in out.strip().splitlines():
+            for line in res.stdout.strip().splitlines():
                 parts = line.strip().split()
                 if len(parts) >= 5 and "LISTENING" in parts[3].upper() and parts[1].endswith(f":{port}"):
                     try:
@@ -264,8 +306,8 @@ def _free_port(port: int, launcher_log) -> None:
             current_pid = os.getpid()
             for pid in pids:
                 if pid != current_pid and pid > 0:
-                    launcher_log.info(f"Terminating orphaned process PID={pid} holding port {port}")
-                    subprocess.run(f"taskkill /F /PID {pid}", shell=True, capture_output=True)
+                    launcher_log.info(f"Terminating orphaned process tree PID={pid} holding port {port}")
+                    subprocess.run(f"taskkill /F /T /PID {pid}", shell=True, capture_output=True)
             time.sleep(1)
         else:
             subprocess.run(f"fuser -k {port}/tcp", shell=True, capture_output=True)
@@ -381,44 +423,49 @@ def _step5_monitor(ds_proc_ref: list, va_proc: subprocess.Popen, launcher_log) -
     ds_proc_ref is a mutable list [ds_process] so we can update the reference
     inside the thread when DataServer is restarted.
     """
-    ds_restarted: bool = False
+    restart_timestamps: list[float] = []
+    max_restarts_window = 3
+    window_secs = 300.0  # 5 minutes
 
-    while True:
-        time.sleep(5)
-
+    while not _shutdown_event.wait(5):
         # ── VolatilityAnalyzer exit → clean shutdown ──────────────────────────
         code = va_proc.poll()
         if code is not None:
             if code != 0:
                 launcher_log.warning(f"VolatilityAnalyzer exited with code {code}")
                 print(_red(f"\n  ✗ Volatility Analyzer terminated (exit code {code})."))
-            # Signal the main thread to proceed to shutdown
             _shutdown_event.set()
             break
 
         # ── DataServer health ─────────────────────────────────────────────────
         ds = ds_proc_ref[0]
-        if ds.poll() is not None:
-            launcher_log.critical("DataServer exited unexpectedly. Attempting restart.")
-            print(_red("  ✗ DataHub crashed! Restarting..."))
+        if ds.poll() is not None and not _shutdown_event.is_set():
+            now = time.time()
+            restart_timestamps = [t for t in restart_timestamps if now - t < window_secs]
 
-            if not ds_restarted:
+            if len(restart_timestamps) < max_restarts_window:
+                launcher_log.critical("DataServer exited unexpectedly. Attempting restart.")
+                print(_red("  ✗ DataHub crashed! Restarting..."))
+                if _is_port_in_use(8082):
+                    _free_port(8082, launcher_log)
                 new_ds = _popen("DataServer.py")
                 _start_stream_thread(new_ds, "DataServer")
                 ds_proc_ref[0] = new_ds
-                ds_restarted = True
+                restart_timestamps.append(now)
                 print(_green(f"  ✓ DataHub restarted (PID: {new_ds.pid})"))
                 launcher_log.info(f"DataServer restarted PID={new_ds.pid}")
             else:
-                launcher_log.critical("DataServer failed after restart. Manual intervention required.")
-                print(_red("  ✗ DataHub failed again. Manual intervention required."))
+                launcher_log.critical("DataServer crashed repeatedly within 5 minutes. Manual intervention required.")
+                print(_red("  ✗ DataHub crashed repeatedly. Manual intervention required."))
+                _shutdown_event.set()
+                break
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # STEP 6 — GRACEFUL SHUTDOWN
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _terminate_proc(proc: subprocess.Popen, label: str, launcher_log) -> None:
+def _terminate_proc(proc: subprocess.Popen | None, label: str, launcher_log) -> None:
     if proc is None or proc.poll() is not None:
         return
     try:
@@ -434,26 +481,30 @@ def _terminate_proc(proc: subprocess.Popen, label: str, launcher_log) -> None:
         launcher_log.warning(f"Error terminating {label}: {e}")
 
 
-def _step6_shutdown(ds_proc_ref: list, launcher_log) -> None:
+def _step6_shutdown(ds_proc_ref: list, va_proc: subprocess.Popen | None, launcher_log) -> None:
+    _shutdown_event.set()
     print()
     print(_cyan("─── Shutting down F-Intel... ───"))
 
+    _terminate_proc(va_proc, "VolatilityAnalyzer", launcher_log)
     _terminate_proc(ds_proc_ref[0], "DataServer", launcher_log)
 
     summary = FIntelLogger.get_session_summary()
     lc = summary["lines_logged"]
 
-    box = (
-        "╔═══════════════════════════════╗\n"
-        "║      SESSION SUMMARY          ║\n"
-        "╠═══════════════════════════════╣\n"
-        f"║  Started : {summary['session_start'][:19]}  ║\n"
-        f"║  Log Dir : {str(summary['log_dir'])[-27:]:27s}  ║\n"
-        f"║  Lines   : DataServer: {lc.get('DataServer', 0):<6d}  ║\n"
-        f"║            Analyzer  : {lc.get('Analyzer', 0):<6d}  ║\n"
-        f"║  Metrics : {summary['metrics_captured']:<6d} captured         ║\n"
-        "╚═══════════════════════════════╝"
-    )
+    w = 46
+    row = lambda s: f"║  {s:<{w - 2}}║"
+    box = "\n".join([
+        "╔" + "═" * w + "╗",
+        "║" + "SESSION SUMMARY".center(w) + "║",
+        "╠" + "═" * w + "╣",
+        row(f"Started : {summary['session_start'][:19]}"),
+        row(f"Log Dir : {str(summary['log_dir'])[-32:]}"),
+        row(f"Lines   : DataServer: {lc.get('DataServer', 0)}"),
+        row(f"          Analyzer  : {lc.get('Analyzer', 0)}"),
+        row(f"Metrics : {summary['metrics_captured']} captured"),
+        "╚" + "═" * w + "╝",
+    ])
     print()
     print(_cyan(box))
     print()
@@ -513,7 +564,7 @@ def main() -> None:
         launcher_log.info("Shutdown requested via KeyboardInterrupt.")
 
     # Step 6 — Graceful shutdown
-    _step6_shutdown(ds_proc_ref, launcher_log)
+    _step6_shutdown(ds_proc_ref, va_proc, launcher_log)
 
     sys.exit(0)
 

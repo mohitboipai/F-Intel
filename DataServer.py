@@ -1540,6 +1540,8 @@ _last_second_order_dir: str = ""
 _last_second_order_dir_ts: float = 0.0
 _second_order_prev_spot: float = 0.0
 _second_order_prev_sigma: Optional[float] = None
+_second_order_spot_history = collections.deque(maxlen=240)
+_second_order_sigma_history = collections.deque(maxlen=240)
 
 try:
     from SecondOrderDerivativeEngine import SecondOrderDerivativeEngine
@@ -1548,6 +1550,42 @@ try:
 except Exception as _soe_init_e:
     _second_order_engine = None
     print(f"[SECOND_ORDER] Init warning: {_soe_init_e}")
+
+_last_afternoon_coil_alert_ts: float = 0.0
+_last_afternoon_coil_key: str = ""
+_last_oi_velocity_alert_ts: float = 0.0
+_last_oi_velocity_key: str = ""
+
+try:
+    from LiveStrategyEngines import AfternoonGammaCoilEngine, OIVelocitySurgeEngine
+    _strat_lot = config.get("nifty_lot_size", 65) if config else 65
+    _afternoon_coil_engine = AfternoonGammaCoilEngine(lot_size=_strat_lot)
+    _oi_velocity_engine = OIVelocitySurgeEngine(lot_size=_strat_lot)
+except Exception as _lse_init_e:
+    _afternoon_coil_engine = None
+    _oi_velocity_engine = None
+    print(f"[LIVE_STRATEGY_ENGINES] Init warning: {_lse_init_e}")
+
+try:
+    from PortfolioManager import PortfolioManager, get_user_portfolio_manager
+    portfolio_mgr = get_user_portfolio_manager("default")
+except Exception:
+    PortfolioManager = None
+    get_user_portfolio_manager = None
+    portfolio_mgr = None
+
+try:
+    from LiveTradeTracker import LiveTradeTracker
+    live_tracker = LiveTradeTracker()
+except Exception:
+    live_tracker = None
+
+try:
+    from PositionGuardian import get_position_guardian
+    _position_guardian = get_position_guardian()
+except Exception as _pge_init:
+    _position_guardian = None
+    print(f"[POSITION_GUARDIAN] Init warning: {_pge_init}")
 
 _gm_cached_model = None
 
@@ -2162,13 +2200,13 @@ def _gex_refresh_loop(interval: int = 3):
                                 raw_slope >= MIN_SLOPE_CONVICTION
                                 and (spot >= ema9_val - vwap_buf or mom_override)
                                 and (spot >= curr_vwap - vwap_buf or mom_override or curr_vwap == spot)
-                                and (call_trig or dsp_trig == 'LONG_CALL')
+                                and (call_trig or dsp_trig == 'LONG_CALL' or raw_slope >= 0.28)
                             )
                             is_bearish_confluence = (
                                 raw_slope <= -MIN_SLOPE_CONVICTION
                                 and (spot <= ema9_val + vwap_buf or mom_override)
                                 and (spot <= curr_vwap + vwap_buf or mom_override or curr_vwap == spot)
-                                and (put_trig or dsp_trig == 'LONG_PUT')
+                                and (put_trig or dsp_trig == 'LONG_PUT' or raw_slope <= -0.28)
                             )
 
                             # 3. Anti-Whipsaw Directional Latch:
@@ -2246,6 +2284,30 @@ def _gex_refresh_loop(interval: int = 3):
                                     b_win = buyer_payload.get('window_label', '')
                                     b_dir = 'BULLISH' if 'CE' in str(b_action) else 'BEARISH'
 
+                                    # Register into SignalMemory with conflict checking (deduplicated & updated in-place)
+                                    try:
+                                        from SignalMemory import SignalMemory
+                                        dte_b = hub_cache.get_T() * 365.0 if hub_cache else 7.0
+                                        SignalMemory().log_strategy_signal(
+                                            strategy_id=buyer_payload.get('strategy_id', 'DAILY_MOMENTUM_BUYER'),
+                                            strategy_name=buyer_payload.get('strategy_name', 'Daily Momentum Buyer'),
+                                            action=str(b_action or ''),
+                                            direction=b_dir,
+                                            strike=float(b_stk or 0.0),
+                                            option_type='CE' if 'CE' in str(b_action) else 'PE',
+                                            entry_price=float(b_ltp or 0.0),
+                                            sl_premium=float(b_sl or (float(b_ltp or 0.0) * 0.85)),
+                                            t1_premium=float(b_t1 or (float(b_ltp or 0.0) * 1.22)),
+                                            t2_premium=float(buyer_payload.get('t2_premium', float(b_ltp or 0.0) * 1.45)),
+                                            confluence_score=float(buyer_conf * 100.0),
+                                            spot=spot,
+                                            expiry=str(round(dte_b, 1)),
+                                            metadata=buyer_payload,
+                                            trade_type="OPTION_BUY"
+                                        )
+                                    except Exception as _sm_buyer_err:
+                                        pass
+
                                     # Enforce 300s alert cooldown per strategy and direction to eliminate noise
                                     should_alert = (
                                         (now_ts - _last_daily_buyer_alert_ts > 300)
@@ -2264,30 +2326,6 @@ def _gex_refresh_loop(interval: int = 3):
                                         _last_daily_buyer_alert_ts = now_ts
                                         _last_daily_buyer_dir = b_dir
                                         _last_daily_buyer_dir_ts = now_ts
-
-                                        # Register into SignalMemory with conflict checking
-                                        try:
-                                            from SignalMemory import SignalMemory
-                                            dte_b = hub_cache.get_T() * 365.0 if hub_cache else 7.0
-                                            SignalMemory().log_strategy_signal(
-                                                strategy_id=buyer_payload.get('strategy_id', 'DAILY_MOMENTUM_BUYER'),
-                                                strategy_name=buyer_payload.get('strategy_name', 'Daily Momentum Buyer'),
-                                                action=str(b_action or ''),
-                                                direction=b_dir,
-                                                strike=float(b_stk or 0.0),
-                                                option_type='CE' if 'CE' in str(b_action) else 'PE',
-                                                entry_price=float(b_ltp or 0.0),
-                                                sl_premium=float(b_sl or (float(b_ltp or 0.0) * 0.85)),
-                                                t1_premium=float(b_t1 or (float(b_ltp or 0.0) * 1.22)),
-                                                t2_premium=float(buyer_payload.get('t2_premium', float(b_ltp or 0.0) * 1.45)),
-                                                confluence_score=float(buyer_conf * 100.0),
-                                                spot=spot,
-                                                expiry=str(round(dte_b, 1)),
-                                                metadata=buyer_payload,
-                                                trade_type="OPTION_BUY"
-                                            )
-                                        except Exception as _sm_buyer_err:
-                                            pass
                         except Exception as _dbe_e:
                             print(f"[DAILY_BUYER] Error (non-fatal): {_dbe_e}")
 
@@ -2297,8 +2335,26 @@ def _gex_refresh_loop(interval: int = 3):
                             global _second_order_prev_spot, _second_order_prev_sigma
                             global _last_second_order_alert_ts, _last_second_order_key, _last_second_order_dir, _last_second_order_dir_ts
 
-                            curr_prev_spot = _second_order_prev_spot if _second_order_prev_spot > 0 else spot
+                            now_so_ts = time.time()
+                            _second_order_spot_history.append((now_so_ts, spot))
+
+                            # Rolling 60s lookback for spot to reflect true gamma acceleration (ds)
+                            curr_prev_spot = 0.0
+                            for _h_ts, _h_spot in _second_order_spot_history:
+                                if now_so_ts - _h_ts >= 45.0:
+                                    curr_prev_spot = _h_spot
+                                else:
+                                    break
+
                             candles_so = hub_cache.get_recent_candles(10) if (hub_cache and hasattr(hub_cache, 'get_recent_candles')) else []
+                            if curr_prev_spot <= 0:
+                                if len(candles_so) >= 2:
+                                    curr_prev_spot = float(candles_so[-2][4])  # close of previous 1m candle
+                                elif len(candles_so) >= 1:
+                                    curr_prev_spot = float(candles_so[-1][1])  # open of current 1m candle
+                                else:
+                                    curr_prev_spot = _second_order_prev_spot if _second_order_prev_spot > 0 else spot
+
                             if len(candles_so) >= 5:
                                 spot_slope_5m = (float(candles_so[-1][4]) - float(candles_so[-5][4])) / 5.0
                             elif len(candles_so) >= 2:
@@ -2307,6 +2363,16 @@ def _gex_refresh_loop(interval: int = 3):
                                 spot_slope_5m = (spot - curr_prev_spot)
 
                             dte_val_so = hub_cache.get_T() * 365.0 if hub_cache else 2.0
+
+                            # Rolling 60s lookback for sigma to measure vanna drift
+                            curr_prev_sigma = None
+                            for _h_ts, _h_sig in _second_order_sigma_history:
+                                if now_so_ts - _h_ts >= 45.0:
+                                    curr_prev_sigma = _h_sig
+                                else:
+                                    break
+                            if curr_prev_sigma is None:
+                                curr_prev_sigma = _second_order_prev_sigma
 
                             # Safely extract VWAP and EMA9 independent of other engines
                             so_vwap = spot
@@ -2330,7 +2396,7 @@ def _gex_refresh_loop(interval: int = 3):
                                 vwap=so_vwap,
                                 ema9=so_ema9,
                                 spot_slope_5m=spot_slope_5m,
-                                prev_sigma=_second_order_prev_sigma,
+                                prev_sigma=curr_prev_sigma,
                                 dte_days=dte_val_so
                             )
 
@@ -2347,7 +2413,9 @@ def _gex_refresh_loop(interval: int = 3):
 
                                 # Update memory context with ATM sigma
                                 if so_res.get('telemetry'):
-                                    _second_order_prev_sigma = (so_res['telemetry'].get('sigma_atm', 12.0) / 100.0)
+                                    sigma_atm_val = (so_res['telemetry'].get('sigma_atm', 12.0) / 100.0)
+                                    _second_order_prev_sigma = sigma_atm_val
+                                    _second_order_sigma_history.append((now_so_ts, sigma_atm_val))
 
                                 if so_res.get('trade_allowed'):
                                     so_act = str(so_res.get('action') or '')
@@ -2359,7 +2427,6 @@ def _gex_refresh_loop(interval: int = 3):
                                     so_dir = str(so_res.get('direction') or 'BULLISH')
                                     so_eff = float(so_res.get('volga_efficiency') or 0.0)
                                     so_vanna = float(so_res.get('vanna_drift') or 0.0)
-                                    so_now_ts = time.time()
                                     so_cooldown_secs = 300.0
 
                                     if (
@@ -2376,9 +2443,32 @@ def _gex_refresh_loop(interval: int = 3):
                                         so_t1 = float(so_t1_raw)
                                         so_t2 = float(so_t2_raw)
 
+                                        # Register into SignalMemory with conflict checking (deduplicated & updated in-place)
+                                        try:
+                                            from SignalMemory import SignalMemory
+                                            SignalMemory().log_strategy_signal(
+                                                strategy_id="SECOND_ORDER_GREEKS",
+                                                strategy_name="Second-Order Adaptive Greeks",
+                                                action=so_act,
+                                                direction=so_dir,
+                                                strike=so_stk,
+                                                option_type=str(so_res.get('option_type') or 'CE'),
+                                                entry_price=so_ltp,
+                                                sl_premium=so_sl,
+                                                t1_premium=so_t1,
+                                                t2_premium=so_t2,
+                                                confluence_score=85.0,
+                                                spot=spot,
+                                                expiry=str(dte_val_so),
+                                                metadata=so_res,
+                                                trade_type="OPTION_BUY"
+                                            )
+                                        except Exception as _sm_e:
+                                            pass
+
                                         so_should_alert = (
-                                            (so_now_ts - _last_second_order_alert_ts > 300)
-                                            or (so_dir != _last_second_order_dir and (so_now_ts - _last_second_order_dir_ts > so_cooldown_secs))
+                                            (now_so_ts - _last_second_order_alert_ts > 300)
+                                            or (so_dir != _last_second_order_dir and (now_so_ts - _last_second_order_dir_ts > so_cooldown_secs))
                                         )
                                         if so_should_alert:
                                             print(f"[SECOND_ORDER] 🌊⚡ ACTIONABLE TRIGGER: {so_act} @ ₹{so_ltp} | T1: ₹{so_t1} (+40%) | T2: ₹{so_t2} (+130%) | SL: ₹{so_sl} | VolgaEff: {so_eff:.2f}")
@@ -2391,36 +2481,131 @@ def _gex_refresh_loop(interval: int = 3):
                                                 data=so_res
                                             )
                                             _last_second_order_key = f"{so_act}:{so_stk}"
-                                            _last_second_order_alert_ts = so_now_ts
+                                            _last_second_order_alert_ts = now_so_ts
                                             _last_second_order_dir = so_dir
-                                            _last_second_order_dir_ts = so_now_ts
-
-                                            # Register into SignalMemory with conflict checking
-                                            try:
-                                                from SignalMemory import SignalMemory
-                                                SignalMemory().log_strategy_signal(
-                                                    strategy_id="SECOND_ORDER_GREEKS",
-                                                    strategy_name="Second-Order Adaptive Greeks",
-                                                    action=so_act,
-                                                    direction=so_dir,
-                                                    strike=so_stk,
-                                                    option_type=str(so_res.get('option_type') or 'CE'),
-                                                    entry_price=so_ltp,
-                                                    sl_premium=so_sl,
-                                                    t1_premium=so_t1,
-                                                    t2_premium=so_t2,
-                                                    confluence_score=85.0,
-                                                    spot=spot,
-                                                    expiry=str(dte_val_so),
-                                                    metadata=so_res,
-                                                    trade_type="OPTION_BUY"
-                                                )
-                                            except Exception as _sm_e:
-                                                pass
+                                            _last_second_order_dir_ts = now_so_ts
 
                             _second_order_prev_spot = spot
                         except Exception as _soe_err:
                             print(f"[SECOND_ORDER] Error (non-fatal): {_soe_err}")
+
+                    # ── Afternoon Gamma Coil Breakout Engine ──────────────────────
+                    if _afternoon_coil_engine is not None and not df.empty:
+                        try:
+                            global _last_afternoon_coil_alert_ts, _last_afternoon_coil_key
+                            spot_series = list(_spot_buffer) if len(_spot_buffer) >= 20 else []
+                            if not spot_series and hub_cache:
+                                rc = hub_cache.get_recent_candles(30)
+                                if rc and len(rc) >= 20:
+                                    spot_series = [float(c[4]) for c in rc]
+                            if len(spot_series) >= 20:
+                                coil_res = _afternoon_coil_engine.evaluate(
+                                    spot=spot,
+                                    spot_series=spot_series,
+                                    df_chain=df,
+                                    dsp_signals=dsp_snap,
+                                    ema9=float(dsp_snap.get('ema9', spot) or spot),
+                                    current_time_str=current_time_str
+                                )
+                                if coil_res:
+                                    c_act = coil_res['action']
+                                    c_stk = coil_res['strike']
+                                    c_key = f"{c_act}:{c_stk}"
+                                    now_c_ts = time.time()
+                                    try:
+                                        from SignalMemory import SignalMemory
+                                        SignalMemory().log_strategy_signal(
+                                            strategy_id=coil_res['strategy_id'],
+                                            strategy_name=coil_res['strategy_name'],
+                                            action=c_act,
+                                            direction=coil_res['direction'],
+                                            strike=c_stk,
+                                            option_type=coil_res['option_type'],
+                                            entry_price=coil_res['entry_price'],
+                                            sl_premium=coil_res['sl_premium'],
+                                            t1_premium=coil_res['t1_premium'],
+                                            t2_premium=coil_res['t2_premium'],
+                                            confluence_score=coil_res['confluence_score'],
+                                            spot=spot,
+                                            expiry=str(round(hub_cache.get_T() * 365.0, 1) if hub_cache else 7.0),
+                                            metadata=coil_res,
+                                            trade_type="OPTION_BUY"
+                                        )
+                                    except Exception:
+                                        pass
+
+                                    if c_key != _last_afternoon_coil_key or (now_c_ts - _last_afternoon_coil_alert_ts > 300):
+                                        _last_afternoon_coil_key = c_key
+                                        _last_afternoon_coil_alert_ts = now_c_ts
+                                        print(f"[COIL_BREAKOUT] ⚡ ACTIONABLE TRIGGER: {c_act} @ ₹{coil_res['entry_price']}")
+                                        from AlertDispatcher import fire as _coil_fire
+                                        _coil_fire(
+                                            "AfternoonGammaCoil", "CRITICAL",
+                                            f"⚡ AFTERNOON GAMMA COIL BREAKOUT — {c_act}",
+                                            f"Entry: ₹{coil_res['entry_price']} | T1: ₹{coil_res['t1_premium']} | SL: ₹{coil_res['sl_premium']} | {coil_res['reason']}",
+                                            data=coil_res
+                                        )
+                        except Exception as _ce_err:
+                            print(f"[COIL_ENGINE] Error (non-fatal): {_ce_err}")
+
+                    # ── Institutional Velocity Surge Engine ───────────────────────
+                    if _oi_velocity_engine is not None and not df.empty:
+                        try:
+                            global _last_oi_velocity_alert_ts, _last_oi_velocity_key
+                            spot_series = list(_spot_buffer) if len(_spot_buffer) >= 21 else []
+                            if not spot_series and hub_cache:
+                                rc = hub_cache.get_recent_candles(30)
+                                if rc and len(rc) >= 21:
+                                    spot_series = [float(c[4]) for c in rc]
+                            if len(spot_series) >= 21:
+                                vel_res = _oi_velocity_engine.evaluate(
+                                    spot=spot,
+                                    spot_series=spot_series,
+                                    df_chain=df,
+                                    dsp_signals=dsp_snap,
+                                    ema9=float(dsp_snap.get('ema9', spot) or spot),
+                                    current_time_str=current_time_str
+                                )
+                                if vel_res:
+                                    v_act = vel_res['action']
+                                    v_stk = vel_res['strike']
+                                    v_key = f"{v_act}:{v_stk}"
+                                    now_v_ts = time.time()
+                                    try:
+                                        from SignalMemory import SignalMemory
+                                        SignalMemory().log_strategy_signal(
+                                            strategy_id=vel_res['strategy_id'],
+                                            strategy_name=vel_res['strategy_name'],
+                                            action=v_act,
+                                            direction=vel_res['direction'],
+                                            strike=v_stk,
+                                            option_type=vel_res['option_type'],
+                                            entry_price=vel_res['entry_price'],
+                                            sl_premium=vel_res['sl_premium'],
+                                            t1_premium=vel_res['t1_premium'],
+                                            t2_premium=vel_res['t2_premium'],
+                                            confluence_score=vel_res['confluence_score'],
+                                            spot=spot,
+                                            expiry=str(round(hub_cache.get_T() * 365.0, 1) if hub_cache else 7.0),
+                                            metadata=vel_res,
+                                            trade_type="OPTION_BUY"
+                                        )
+                                    except Exception:
+                                        pass
+
+                                    if v_key != _last_oi_velocity_key or (now_v_ts - _last_oi_velocity_alert_ts > 300):
+                                        _last_oi_velocity_key = v_key
+                                        _last_oi_velocity_alert_ts = now_v_ts
+                                        print(f"[VELOCITY_SURGE] 🚀 ACTIONABLE TRIGGER: {v_act} @ ₹{vel_res['entry_price']}")
+                                        from AlertDispatcher import fire as _vel_fire
+                                        _vel_fire(
+                                            "OIVelocitySurge", "CRITICAL",
+                                            f"🚀 INSTITUTIONAL VELOCITY SURGE — {v_act}",
+                                            f"Entry: ₹{vel_res['entry_price']} | T1: ₹{vel_res['t1_premium']} | SL: ₹{vel_res['sl_premium']} | {vel_res['reason']}",
+                                            data=vel_res
+                                        )
+                        except Exception as _ve_err:
+                            print(f"[VELOCITY_SURGE] Error (non-fatal): {_ve_err}")
 
                     # ── Option Seller & Market Regime Decision Engine ──────────────
                     if _option_seller_engine is not None and not df.empty:
@@ -2448,7 +2633,7 @@ def _gex_refresh_loop(interval: int = 3):
                                     safe_cr = float(safe_data.get("total_credit", 0.0) or 0.0)
                                     s_key = f"{int(ce_k)}:{int(pe_k)}"
 
-                                    # Cooldown 10 min (600s) or key change
+                                    # Cooldown 10 min (600s) for audio/desktop alert notification
                                     if s_key != _last_option_seller_key or (now_s_ts - _last_option_seller_alert_ts > 600):
                                         _last_option_seller_key = s_key
                                         _last_option_seller_alert_ts = now_s_ts
@@ -2461,32 +2646,79 @@ def _gex_refresh_loop(interval: int = 3):
                                             data=seller_model
                                         )
 
-                                        # Register into SignalMemory with trade_type="OPTION_SELL"
-                                        try:
-                                            from SignalMemory import SignalMemory
-                                            dte_s = hub_cache.get_T() * 365.0 if hub_cache else 7.0
-                                            SignalMemory().log_strategy_signal(
-                                                strategy_id="OPTION_SELLER_REGIME",
-                                                strategy_name="Option Seller Regime",
-                                                action=f"SELL {int(ce_k)} CE / {int(pe_k)} PE (STRANGLE)",
-                                                direction="NEUTRAL",
-                                                strike=ce_k,
-                                                option_type="STRANGLE",
-                                                entry_price=safe_cr,
-                                                sl_premium=round(safe_cr * 1.5, 1),
-                                                t1_premium=round(safe_cr * 0.5, 1),
-                                                t2_premium=round(safe_cr * 0.2, 1),
-                                                confluence_score=float(regime_info.get("conviction", 80)),
-                                                spot=spot,
-                                                expiry=str(round(dte_s, 1)),
-                                                metadata=seller_model,
-                                                trade_type="OPTION_SELL"
-                                            )
-                                        except Exception as _sm_s_e:
-                                            pass
+                                    # Continuous Signal Memory registration/updating (in-place)
+                                    try:
+                                        from SignalMemory import SignalMemory
+                                        dte_s = hub_cache.get_T() * 365.0 if hub_cache else 7.0
+                                        SignalMemory().log_strategy_signal(
+                                            strategy_id="OPTION_SELLER_REGIME",
+                                            strategy_name="Option Seller Regime",
+                                            action=f"SELL {int(ce_k)} CE / {int(pe_k)} PE (STRANGLE)",
+                                            direction="NEUTRAL",
+                                            strike=ce_k,
+                                            option_type="STRANGLE",
+                                            entry_price=safe_cr,
+                                            sl_premium=round(safe_cr * 1.5, 1),
+                                            t1_premium=round(safe_cr * 0.5, 1),
+                                            t2_premium=round(safe_cr * 0.2, 1),
+                                            confluence_score=float(regime_info.get("conviction", 80)),
+                                            spot=spot,
+                                            expiry=str(round(dte_s, 1)),
+                                            metadata=dict(seller_model, ce_strike=ce_k, pe_strike=pe_k),
+                                            trade_type="OPTION_SELL"
+                                        )
+                                    except Exception as _sm_s_e:
+                                        pass
+                                else:
+                                    # Regime rotated away from Option Selling: retire active seller signal if any
+                                    try:
+                                        from SignalMemory import SignalMemory
+                                        sm = SignalMemory()
+                                        for asig in list(sm.get_active_signals()):
+                                            if asig.get("signal", {}).get("strategy_id") == "OPTION_SELLER_REGIME":
+                                                cur_p = float(asig["signal"].get("current_price", asig["signal"].get("entry_price", 0)))
+                                                ent_p = float(asig["signal"].get("entry_price", 0))
+                                                sm.resolve_signal(asig["id"], {
+                                                    "hit_sl": False, "hit_t1": False, "hit_t2": False,
+                                                    "exit_price": cur_p, "spot_at_exit": spot,
+                                                    "pnl_pts": round(ent_p - cur_p, 2),
+                                                    "status": "REGIME_ROTATION",
+                                                    "reason": f"Market rotated to {mkt_type} ({regime_info.get('sub_type', 'MOMENTUM_EXPANSION')}). Short gamma closed to protect capital."
+                                                })
+                                    except Exception:
+                                        pass
                         except Exception as _ose_e:
                             print(f"[OPTION_SELLER] Error (non-fatal): {_ose_e}")
 
+                    # ── Continuous Signal Memory LTP & Outcome Tracking ───────────
+                    try:
+                        from SignalMemory import SignalMemory
+                        _loop_live_chain = build_live_chain_map(chain)
+                        SignalMemory().check_signal_outcomes(
+                            spot=spot,
+                            live_chain=_loop_live_chain,
+                            dsp_signals=dsp_snap,
+                            session_window=current_time_str
+                        )
+                    except Exception:
+                        pass
+
+                    # ── Position Guardian (Continuous Stop-Loss & Early Loss-Cutting Daemon) ──
+                    if _position_guardian is not None and portfolio_mgr is not None and live_tracker is not None:
+                        try:
+                            _pos_live_chain = build_live_chain_map(chain)
+                            _position_guardian.evaluate_active_positions(
+                                portfolio_mgr=portfolio_mgr,
+                                live_tracker=live_tracker,
+                                spot=spot,
+                                gate_res=gate_snap,
+                                dsp_res=dsp_snap,
+                                live_chain=_pos_live_chain,
+                                session_window=current_time_str,
+                                hub=hub
+                            )
+                        except Exception as _pge_err:
+                            logger.error(f"[POSITION_GUARDIAN] Evaluation error: {_pge_err}")
 
                     # ── Strategy Alert Engine ─────────────────────────────────────────────────
                     # Fires AlertDispatcher pop-ups for user-selected buy strategies whenever
@@ -3130,8 +3362,13 @@ def api_second_order():
                     if curr_vwap <= 0:
                         curr_vwap = spot
 
-                    curr_prev_spot = _second_order_prev_spot if _second_order_prev_spot > 0 else spot
                     candles_so = hub_cache.get_recent_candles(10) if (hub_cache and hasattr(hub_cache, 'get_recent_candles')) else []
+                    if len(candles_so) >= 2:
+                        curr_prev_spot = float(candles_so[-2][4])
+                    elif len(candles_so) >= 1:
+                        curr_prev_spot = float(candles_so[-1][1])
+                    else:
+                        curr_prev_spot = _second_order_prev_spot if _second_order_prev_spot > 0 else spot
                     if len(candles_so) >= 5:
                         spot_slope_5m = (float(candles_so[-1][4]) - float(candles_so[-5][4])) / 5.0
                     elif len(candles_so) >= 2:
@@ -3396,7 +3633,7 @@ def build_live_chain_map(chain_raw: dict) -> dict:
             continue
         opt_type = 'CE' if str(o.get('option_type', '')).upper() in ('CE', 'CALL') else 'PE'
         try:
-            ltp = float(o.get('ltp', 0) or 0)
+            ltp = float(o.get('ltp', o.get('price', o.get('last_price', o.get('close', 0)))) or 0)
         except (ValueError, TypeError):
             ltp = 0.0
 
@@ -3657,15 +3894,28 @@ def api_positions_deploy_signal():
         spot = float(hub.latest_data.get('spot', 0.0) or 0.0)
         lots = int(body.get('lots', 1))
 
-        legs = [{
-            'strike': strike,
-            'opt_type': opt_type,
-            'type': opt_type,
-            'action': 'BUY',
-            'price': entry_p,
-            'entry_price': entry_p,
-            'lots': lots
-        }]
+        tt = str(s_data.get('trade_type', 'OPTION_BUY')).upper()
+        if tt in ('OPTION_SELL', 'SPREAD') and (opt_type == 'STRANGLE' or 'SELL' in str(s_data.get('action', '')).upper()):
+            meta = s_data.get('metadata', {})
+            safe = meta.get('strikes', {}).get('safe', {}) if isinstance(meta, dict) else {}
+            ce_k = float(safe.get('ce_strike', strike))
+            pe_k = float(safe.get('pe_strike', strike - 400))
+            ce_p = float(safe.get('ce_ltp', entry_p / 2.0))
+            pe_p = float(safe.get('pe_ltp', entry_p / 2.0))
+            legs = [
+                {'strike': ce_k, 'opt_type': 'CE', 'type': 'CE', 'action': 'SELL', 'price': ce_p, 'entry_price': ce_p, 'lots': lots},
+                {'strike': pe_k, 'opt_type': 'PE', 'type': 'PE', 'action': 'SELL', 'price': pe_p, 'entry_price': pe_p, 'lots': lots}
+            ]
+        else:
+            legs = [{
+                'strike': strike,
+                'opt_type': opt_type,
+                'type': opt_type,
+                'action': 'BUY',
+                'price': entry_p,
+                'entry_price': entry_p,
+                'lots': lots
+            }]
 
         pos = user_mgr.deploy(
             strategy_name=name,
@@ -4658,6 +4908,17 @@ except ImportError:
     get_user_portfolio_manager = None
     portfolio_mgr = None
 
+@app.route('/api/portfolio/autopilot', methods=['GET', 'POST'])
+def api_portfolio_autopilot():
+    from PositionGuardian import get_position_guardian
+    guardian = get_position_guardian()
+    if request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        enabled = bool(body.get('enabled', True))
+        guardian.set_auto_pilot(enabled)
+        return jsonify({'ok': True, 'auto_pilot': guardian.get_auto_pilot()})
+    return jsonify({'ok': True, 'auto_pilot': guardian.get_auto_pilot()})
+
 @app.route('/api/portfolio/deploy', methods=['POST'])
 def api_portfolio_deploy():
     user_mgr = get_user_portfolio_manager(_get_request_user_id()) if get_user_portfolio_manager else portfolio_mgr
@@ -4812,6 +5073,7 @@ def api_live_tracker_position(position_id):
 
 
 @app.route('/api/live_tracker/all', methods=['GET'])
+@app.route('/api/live-tracker/all', methods=['GET'])
 def api_live_tracker_all():
     user_mgr = get_user_portfolio_manager(_get_request_user_id()) if get_user_portfolio_manager else portfolio_mgr
     if not user_mgr or not live_tracker:
@@ -4836,6 +5098,7 @@ def api_live_tracker_all():
 
 
 @app.route('/api/live_tracker/action', methods=['POST'])
+@app.route('/api/live-tracker/action', methods=['POST'])
 def api_live_tracker_action():
     user_mgr = get_user_portfolio_manager(_get_request_user_id()) if get_user_portfolio_manager else portfolio_mgr
     if not user_mgr:
